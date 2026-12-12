@@ -1398,13 +1398,18 @@ impl App {
     }
 
     pub fn save_doc(&mut self) {
-        let Some(d) = self.ws_mut().and_then(Workspace::current_mut) else { return };
+        if let Some(i) = self.ws().map(|w| w.doc) { self.save_tab(i, true); }
+    }
+
+    // Only a direct save can confirm overwriting a previous disk conflict.
+    pub fn save_tab(&mut self, i: usize, direct: bool) -> bool {
+        let Some(d) = self.ws_mut().and_then(|w| w.docs.get_mut(i)) else { return false };
         if !d.edit.dirty() || d.edit.saving {
-            return;
+            return false;
         }
-        let Some(text) = d.content.as_ref().filter(|c| c.editable()).map(|c| c.text.clone()) else { return };
-        let Some(was) = d.edit.disk.clone() else { return };
-        let confirmed = d.edit.warned.take();
+        let Some(text) = d.content.as_ref().filter(|c| c.editable()).map(|c| c.text.clone()) else { return false };
+        let Some(was) = d.edit.disk.clone() else { return false };
+        let confirmed = if direct { d.edit.warned.take() } else { None };
         d.edit.saving = true;
         d.edit.broken = true;
         let path = d.path.clone();
@@ -1412,6 +1417,7 @@ impl App {
             let result = save::write(&path, &text, &was, confirmed);
             Msg::Saved { path, text, result }
         });
+        true
     }
 
     pub fn saved_doc(&mut self, path: &Path, text: Arc<String>, result: SaveResult) {

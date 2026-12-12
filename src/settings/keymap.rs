@@ -20,7 +20,7 @@ pub enum When {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    Settings, OpenProject, ChooseTheme,
+    Settings, OpenProject, ChooseTheme, CheckForUpdates,
     NextWorktree, PreviousWorktree, Worktree(u8),
     ToggleSidebar, ShowFiles, ShowChanges,
     NewFile, NewFolder, ToggleDiff, CloseTab, NextTab, PreviousTab, NextEditorTab, PreviousEditorTab, DismissHover,
@@ -64,6 +64,7 @@ use When::{Anywhere, Editor, Hover, SettingsEditor, Terminal};
 pub static ACTIONS: &[Def] = &[
     def(A::Settings, "settings", "Ina", "Open settings", Anywhere, &["cmd+comma"]),
     def(A::ChooseTheme, "choose_theme", "Ina", "Choose a theme", Anywhere, &["cmd+alt+t"]),
+    def(A::CheckForUpdates, "check_for_updates", "Ina", "Check for Updates", Anywhere, &[]),
     def(A::OpenProject, "open_project", "Projects and worktrees", "Open a project", Anywhere, &["cmd+o"]),
     def(A::NextWorktree, "next_worktree", "Projects and worktrees", "Next worktree", Anywhere, &[]),
     def(A::PreviousWorktree, "previous_worktree", "Projects and worktrees", "Previous worktree", Anywhere, &[]),

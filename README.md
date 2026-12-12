@@ -20,6 +20,8 @@ You'll need an Apple silicon Mac running macOS 13 or later.
 2. Open it and drag **Ina** into **Applications**.
 3. On first launch, open Ina once, then choose **Open Anyway** in System Settings → Privacy & Security.
 
+Choose **Ina → Check for Updates…** to install later releases from within the app.
+
 ## Build it yourself
 
 Install Rust 1.98 or later and the Xcode Command Line Tools, then run this from the repository root:
@@ -28,4 +30,4 @@ Install Rust 1.98 or later and the Xcode Command Line Tools, then run this from 
 ./packaging/bundle.sh
 ```
 
-The first build also downloads Zig and Ghostty, so give it a few minutes. You'll find the app and a disk image in `dist/`.
+The first build also downloads Zig, Ghostty, and Sparkle, so give it a few minutes. You'll find the app and a disk image in `dist/`.

@@ -5,6 +5,7 @@ mod comments;
 mod config;
 mod doc;
 mod edit;
+mod file_icons;
 mod files;
 #[cfg(test)]
 mod e2e;
@@ -21,9 +22,11 @@ mod review;
 mod save;
 mod search;
 mod settings;
+mod switching;
 mod terminal;
 mod theme;
 mod ui;
+mod updates;
 mod view;
 mod workspace;
 
@@ -48,6 +51,9 @@ pub fn build() -> rune::App<App> {
         app = app.window_placement(f.placement());
     }
     app
+        .menu_item(rune::MenuItem::new("Check for Updates…", |a: &mut App, tx| {
+            a.perform(settings::keymap::Action::CheckForUpdates, tx);
+        }))
         .menu_item(rune::MenuItem::new("Close Tab", |a: &mut App, tx| {
             a.perform(settings::keymap::Action::CloseTab, tx);
         }).menu("File").key_equivalent("cmd+w".parse().expect("valid close shortcut")).keys_first())
