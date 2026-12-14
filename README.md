@@ -22,6 +22,13 @@ You'll need an Apple silicon Mac running macOS 13 or later.
 
 Choose **Ina → Check for Updates…** to install later releases from within the app.
 
+To open a folder from a shell, as with `code .`, choose **Install** under **Settings → Editor → Shell**, or run `./install.sh` from a clone of this repository. Either links the `ina` command into `~/.local/bin`. Then:
+
+```sh
+cd ~/src/my-project
+ina .
+```
+
 ## Build it yourself
 
 Install Rust 1.98 or later and the Xcode Command Line Tools, then run this from the repository root:

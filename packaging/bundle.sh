@@ -19,6 +19,8 @@ cp target/release/ina "$app/Contents/MacOS/ina"
 cp assets/file-icons/LICENSE "$app/Contents/Resources/Material-Icon-Theme-LICENSE.txt"
 cp assets/Ina.icns "$app/Contents/Resources/Ina.icns"
 cp crates/ghostty/LICENSE "$app/Contents/Resources/OpenCode-LICENSE.txt"
+# The shell command, `ina .`; install.sh or Settings links it onto the PATH.
+cp packaging/ina "$app/Contents/Resources/ina"
 mkdir "$app/Contents/Frameworks"
 framework="$app/Contents/Frameworks/Sparkle.framework"
 ditto "$sparkle/Sparkle.framework" "$framework"

@@ -22,6 +22,7 @@ mod review;
 mod save;
 mod search;
 mod settings;
+mod shell;
 mod switching;
 mod terminal;
 mod theme;
