@@ -28,6 +28,7 @@ mod theme;
 mod ui;
 mod updates;
 mod view;
+mod watch;
 mod workspace;
 
 use std::path::PathBuf;

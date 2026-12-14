@@ -9,7 +9,6 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use ina_plugin::{LanguageServer, Launch, Plugin, Project, Registry, Tool};
-use notify::{RecursiveMode, Watcher};
 use rune_kit::diff::DiffMode;
 use rune::{FileDialogOptions, Ime, KeyEvent, Tx, Waker};
 
@@ -20,6 +19,7 @@ use crate::palette::Palette;
 use crate::review::{Against, Kind, Patch, Review};
 use crate::search::{Find, Found};
 use crate::git::{self, Changes, Status, Worktree};
+use crate::watch::Heard;
 use crate::lsp::{self, Client, Outcome};
 use crate::settings::File;
 use crate::settings::keymap::{Action, Keymap, When};
@@ -38,6 +38,8 @@ pub enum Msg {
     Project { root: PathBuf, trees: Vec<Worktree>, activate: Option<PathBuf> },
     /// What a scan looked at again, as its [`Need`] asked.
     Scanned { root: PathBuf, listing: Option<Listing>, changes: Option<Changes>, commits: Option<Vec<git::Commit>>, trees: Option<Vec<Worktree>> },
+    /// Watching again: what changed meanwhile wasn't heard.
+    Rewatched,
     Blamed { path: PathBuf, version: u64, blame: Option<git::Blame> },
     Loaded { path: PathBuf, content: Box<Loaded> },
     Saved { path: PathBuf, text: Arc<String>, result: crate::save::SaveResult },
@@ -182,8 +184,7 @@ pub struct App {
     waker: Option<Waker>,
     send: Sender<Msg>,
     recv: Receiver<Msg>,
-    watcher: Option<notify::RecommendedWatcher>,
-    watched: Vec<PathBuf>,
+    watcher: Option<crate::watch::Watch>,
     /// Worktrees to scan when the disk settles.
     dirty: Option<f64>,
     dirty_paths: Vec<PathBuf>,
@@ -288,7 +289,7 @@ impl App {
             tab: SidebarTab::Files, hover: None, note: None, scale: 2.0, term_focused: None, pane: None, confirm: None, waker: None, send, recv, watcher: None,
             switching: None, update: None, checking_update: false,
             sparkle: None,
-            watched: Vec::new(), dirty: None, dirty_paths: Vec::new(), dirty_config: false, loads: LoadQueue::default(), next: 1, clock: 0.0, screen: Vec::new(), generation: 0,
+            dirty: None, dirty_paths: Vec::new(), dirty_config: false, loads: LoadQueue::default(), next: 1, clock: 0.0, screen: Vec::new(), generation: 0,
             available, on: BTreeSet::new(), registry: Registry::default(), missing: BTreeMap::new(), checked: 0, file, keys, settings: None, palette: None, find: None, search: Search::default(), history: History::default(), asked: None, pointer: None, careted: None, take_caret: false, code_focused: false,
             detached_diff: rune_kit::diff::DiffState::new(Vec::new()),
             detached_edit: rune::TextEdit::new(""),
@@ -307,16 +308,22 @@ impl App {
         self.registry = plugins::load(&self.available, &self.on);
         self.check_tools();
         let send = self.send.clone();
-        self.watcher = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
-            let Ok(e) = e else { return };
-            if e.kind.is_access() {
-                return;
-            }
-            let paths: Vec<PathBuf> = e.paths.into_iter().filter(|p| interesting(p)).collect();
-            if !paths.is_empty() && send.send(Msg::Disk(paths)).is_ok() {
+        self.watcher = Some(crate::watch::Watch::start(move |heard| {
+            let m = match heard {
+                Heard::Changed(e) if e.kind.is_access() => return,
+                Heard::Changed(e) => {
+                    let paths: Vec<PathBuf> = e.paths.into_iter().filter(|p| interesting(p)).collect();
+                    if paths.is_empty() {
+                        return;
+                    }
+                    Msg::Disk(paths)
+                }
+                Heard::Resumed => Msg::Rewatched,
+            };
+            if send.send(m).is_ok() {
                 waker();
             }
-        }).ok();
+        }));
         std::fs::create_dir_all(config::dir().join("themes")).ok();
         if let Ok(dir) = config::dir().canonicalize() {
             self.watch(dir);
@@ -331,11 +338,8 @@ impl App {
     }
 
     fn watch(&mut self, path: PathBuf) {
-        if !self.watched.contains(&path)
-            && let Some(w) = &mut self.watcher
-            && w.watch(&path, RecursiveMode::Recursive).is_ok()
-        {
-            self.watched.push(path);
+        if let Some(w) = &mut self.watcher {
+            w.add(path);
         }
     }
 
@@ -453,14 +457,9 @@ impl App {
     fn unwatch_gone(&mut self) {
         let roots: Vec<PathBuf> = self.spaces.iter().flat_map(|w| [w.tree.path.clone(), w.tree.main.clone()]).collect();
         let keep = config::dir().canonicalize().unwrap_or_default();
-        let Some(w) = &mut self.watcher else { return };
-        self.watched.retain(|p| {
-            let stays = *p == keep || roots.contains(p);
-            if !stays {
-                w.unwatch(p).ok();
-            }
-            stays
-        });
+        if let Some(w) = &mut self.watcher {
+            w.retain(|p| p == keep || roots.iter().any(|r| r == p));
+        }
     }
 
     /// Takes what was dropped on the window: folders are projects, files open if they are here.
@@ -1560,6 +1559,17 @@ impl App {
                     tx.scroll_to_instant(format!("code:{}", d.rel), x, y);
                 }
                 self.sync_lsp();
+            }
+            Msg::Rewatched => {
+                // Looked at again in full, out of sight in turn.
+                for w in &mut self.spaces {
+                    w.stale = true;
+                }
+                if let Some(w) = self.spaces.get_mut(self.active) {
+                    w.stale = false;
+                }
+                self.scan(self.active);
+                self.dirty = Some(self.dirty.map_or(self.clock, |d| d.min(self.clock)));
             }
             Msg::Disk(paths) => {
                 // `.git` churns while git works, and only tells us to look again.
