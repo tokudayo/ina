@@ -27,7 +27,8 @@ impl App {
         if w.docs.iter().any(|d| d.edit.saving) {
             return self.say("Wait for the current save to finish");
         }
-        let dirty = w.docs.iter().any(|d| d.edit.dirty());
+        // Untitled buffers aren't in the worktree: switching leaves them be.
+        let dirty = w.docs.iter().any(|d| d.edit.dirty() && !d.is_untitled());
         self.switching = Some(Switch { root: w.root().clone(), branch, step: Step::Ask });
         if !dirty { self.continue_switch(false) }
     }
@@ -37,7 +38,7 @@ impl App {
         let Some(w) = self.ws_mut().filter(|w| *w.root() == request.root && !w.git_busy) else {
             return self.say("Branch switch cancelled because the worktree changed or Git is busy");
         };
-        if let Some(i) = w.docs.iter().position(|d| d.edit.dirty()) {
+        if let Some(i) = w.docs.iter().position(|d| d.edit.dirty() && !d.is_untitled()) {
             let path = w.docs[i].path.clone();
             if !self.save_tab(i, false) {
                 return self.say(format!("Could not save {}. Branch unchanged", path.display()));

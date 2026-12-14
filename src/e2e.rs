@@ -1355,6 +1355,25 @@ fn the_whole_app() {
     ui.rt.state.dropped(&[d.join("notes.md")]);
     ui.until("the worktree's file", |a| rel(a) == Some("notes.md"));
 
+    // ⌘N, or the plus beside the tabs, starts an untitled buffer, which becomes a file where it is first saved.
+    // (⌘N was given to new_terminal above.)
+    ui.rt.update(|a, tx| { a.perform(Action::NewUntitled, tx); });
+    ui.until("an untitled buffer", |a| a.doc().is_some_and(|d| d.is_untitled() && d.name() == "Untitled-1") && a.code_focused);
+    ui.key(Key::Text("draft".into()), Mods::default());
+    assert!(ui.rt.state.doc().unwrap().edit.dirty());
+    ui.cmd('s');
+    let (kind, options) = ui.rt.file_dialog().unwrap();
+    assert_eq!((kind, options.file_name.as_deref()), (rune::FileDialogKind::Save, Some("Untitled-1.txt")));
+    ui.rt.resolve_file_dialog(Some(d.join("draft.txt"))).unwrap();
+    ui.until("saved as the file", |a| rel(a) == Some("draft.txt") && !a.doc().unwrap().edit.dirty());
+    assert_eq!(std::fs::read_to_string(d.join("draft.txt")).unwrap(), "draft");
+    ui.click("new-untitled");
+    ui.until("another", |a| a.doc().is_some_and(|d| d.is_untitled()));
+    ui.cmd('w');
+    ui.until("an untouched one closes without asking", |a| rel(a) == Some("draft.txt"));
+    ui.cmd('w');
+    std::fs::remove_file(d.join("draft.txt")).unwrap();
+
     // A second project, dragged by its name above the first, goes there with its worktree and stays there.
     let two = repo("e2e-two");
     ui.rt.state.dropped(std::slice::from_ref(&two));

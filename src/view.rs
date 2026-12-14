@@ -609,7 +609,8 @@ fn tab(th: &Theme, t: Tab, press: impl Fn(&mut App, &mut Tx) + 'static, close: i
 }
 
 fn tabs(a: &App, th: &Theme, inset: f32) -> El {
-    let mut strip = row().key("tabs").w_full().h_full().scroll_x();
+    // As wide as its tabs until they overflow; then it scrolls, and the plus stays in sight.
+    let mut strip = row().key("tabs").h_full().min_w(0.0).shrink().scroll_x();
     let mut inner = row().h_full();
     if let Some(w) = a.ws() {
         for (i, d) in w.docs.iter().enumerate() {
@@ -645,12 +646,13 @@ fn tabs(a: &App, th: &Theme, inset: f32) -> El {
             |a, tx| a.open_settings(tx), |a, _| a.close_settings()));
     }
     strip = strip.child(inner);
+    let new = a.ws().map(|_| row().px(ui::XS).center_y().child(button(th, "new-untitled".into(), &PLUS, &a.keys.hint("New untitled file", Action::NewUntitled), |a, _| a.new_untitled())));
     let mut bar = row().w_full().h(ui::TITLE).fill(th.tab).center_y().window_drag().border_sides([0.0, 0.0, 1.0, 0.0], th.border);
     if !a.saved.sidebar {
         bar = bar.pl(inset.max(ui::M));
     }
     bar = bar.child(row().px(6.0).child(button(th, "toggle-sidebar".into(), &SIDEBAR, &a.keys.hint("Toggle sidebar", Action::ToggleSidebar), |a, tx| a.toggle_sidebar(tx))))
-        .child(row().grow(1.0).min_w(0.0).h_full().child(strip));
+        .child(row().grow(1.0).min_w(0.0).h_full().child(strip).children(new));
     bar = bar.child(row().pl(ui::M).child(button(th, "open-settings".into(), &GEAR, &a.keys.hint("Settings", Action::Settings), |a, tx| a.open_settings(tx))));
     bar.child(row().pl(ui::XS).pr(ui::M).child(button(th, "toggle-panel".into(), &PANEL, &a.keys.hint("Toggle terminal", Action::ToggleTerminal), |a, tx| a.toggle_panel(tx))))
 }
@@ -660,7 +662,7 @@ fn crumbs(a: &App, th: &Theme, d: &Doc) -> El {
     let k = &th.kit;
     let mut bar = ui::bar(th).key("crumbs").pl(ui::XL);
     let mut path = row().grow(1.0).min_w(0.0).gap(ui::S).center_y();
-    let parts: Vec<&str> = d.rel.split('/').filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&str> = if d.is_untitled() { vec![d.name()] } else { d.rel.split('/').filter(|p| !p.is_empty()).collect() };
     for (i, p) in parts.iter().enumerate() {
         let last = i + 1 == parts.len();
         path = path.child(text(*p).font(k.ty.small).color(if last { th.fg } else { k.c.text_faint }).nowrap());

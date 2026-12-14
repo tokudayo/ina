@@ -1405,14 +1405,15 @@ impl App {
         true
     }
 
-    pub fn save_doc(&mut self) {
-        if let Some(i) = self.ws().map(|w| w.doc) { self.save_tab(i, true); }
+    pub fn save_doc(&mut self, tx: &mut Tx) {
+        let Some((i, untitled)) = self.ws().and_then(|w| Some((w.doc, w.current()?.is_untitled()))) else { return };
+        if untitled { self.save_as(i, tx) } else { self.save_tab(i, true); }
     }
 
     // Only a direct save can confirm overwriting a previous disk conflict.
     pub fn save_tab(&mut self, i: usize, direct: bool) -> bool {
         let Some(d) = self.ws_mut().and_then(|w| w.docs.get_mut(i)) else { return false };
-        if !d.edit.dirty() || d.edit.saving {
+        if !d.edit.dirty() || d.edit.saving || d.is_untitled() {
             return false;
         }
         let Some(text) = d.content.as_ref().filter(|c| c.editable()).map(|c| c.text.clone()) else { return false };

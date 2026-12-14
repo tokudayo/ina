@@ -259,7 +259,21 @@ impl Doc {
         }
     }
 
+    /// A buffer of text not yet saved anywhere, its name in the editor only.
+    pub fn untitled(n: usize) -> Doc {
+        let mut d = Doc::new(Path::new(""), &format!("{UNTITLED}Untitled-{n}"), false);
+        d.content = Some(blank());
+        d
+    }
+
+    pub fn is_untitled(&self) -> bool {
+        is_untitled(&self.rel)
+    }
+
     pub fn name(&self) -> &str {
+        if self.is_untitled() {
+            return &self.rel[UNTITLED.len_utf8()..];
+        }
         self.rel.rsplit('/').next().unwrap_or(&self.rel)
     }
 
@@ -337,7 +351,8 @@ impl Doc {
 
     /// Drops everything a background worktree doesn't need, which isn't what was typed.
     pub fn unload(&mut self) {
-        if self.edit.dirty() || self.edit.saving {
+        // An untitled buffer has nowhere to be read back from.
+        if self.edit.dirty() || self.edit.saving || self.is_untitled() {
             return;
         }
         self.content = None;
@@ -400,6 +415,20 @@ impl Loaded {
     pub fn mark(&self, line: usize) -> Option<Mark> {
         self.marks.binary_search_by_key(&line, |m| m.0).ok().map(|i| self.marks[i].1)
     }
+}
+
+/// Starts the `rel` of an untitled buffer. No file can be named so: anything that takes it for a
+/// path on disk fails rather than finds one.
+pub const UNTITLED: char = '\0';
+
+pub fn is_untitled(rel: &str) -> bool {
+    rel.starts_with(UNTITLED)
+}
+
+/// Nothing yet, to be typed in.
+pub fn blank() -> Loaded {
+    let text = Arc::new(String::new());
+    Loaded { lines: split(&text).into(), text, tokens: Vec::new().into(), widest: 0, indent: 0, marks: Vec::new(), hunks: Some(Vec::new()), base: None, note: None, lossy: false }
 }
 
 pub fn plain(note: impl Into<String>) -> Loaded {

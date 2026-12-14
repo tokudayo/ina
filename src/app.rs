@@ -43,6 +43,7 @@ pub enum Msg {
     Blamed { path: PathBuf, version: u64, blame: Option<git::Blame> },
     Loaded { path: PathBuf, content: Box<Loaded> },
     Saved { path: PathBuf, text: Arc<String>, result: crate::save::SaveResult },
+    SavedAs { root: PathBuf, rel: String, path: PathBuf, text: Arc<String>, result: crate::save::SaveResult },
     Coloured { path: PathBuf, version: u64, tokens: Vec<(std::ops::Range<u32>, rune_kit::syntax::Syntax)>, hunks: Option<Vec<crate::marks::Hunk>>, widest: usize },
     Found { root: PathBuf, generation: u64, launch: Result<Launch, String>, path: OsString },
     Lsp { root: PathBuf, generation: u64, event: lsp::Event },
@@ -651,7 +652,7 @@ impl App {
     /// Remembers the files open in this worktree.
     pub fn keep_open(&mut self) {
         let Some(w) = self.ws() else { return };
-        let files: Vec<String> = w.docs.iter().filter(|d| !d.preview && !d.rel.starts_with('/')).map(|d| d.rel.clone()).collect();
+        let files: Vec<String> = w.docs.iter().filter(|d| !d.preview && !d.rel.starts_with('/') && !d.is_untitled()).map(|d| d.rel.clone()).collect();
         let at = w.current().and_then(|d| files.iter().position(|f| *f == d.rel)).unwrap_or(0);
         let root = w.root().clone();
         let open = (files, at);
@@ -741,7 +742,8 @@ impl App {
     }
 
     pub fn open(&mut self, rel: &str, preview: bool, diff: bool) {
-        if self.ws().is_none() {
+        // An untitled buffer once closed, or saved, is gone from where history had it.
+        if self.ws().is_none_or(|w| doc::is_untitled(rel) && !w.docs.iter().any(|d| d.rel == rel)) {
             return;
         }
         self.show_editor(EditorTab::File);
@@ -769,6 +771,65 @@ impl App {
         }
         (self.careted, self.take_caret) = (None, true);
         self.load_current();
+        self.start_lsp();
+        self.keep_open();
+    }
+
+    /// A new untitled buffer beside the current file, to be named when it is first saved.
+    pub fn new_untitled(&mut self) {
+        let Some(w) = self.ws_mut() else { return self.say("Open a project first") };
+        let n = (1..).find(|n| !w.docs.iter().any(|d| d.is_untitled() && d.name() == format!("Untitled-{n}"))).unwrap_or(1);
+        let d = Doc::untitled(n);
+        let rel = d.rel.clone();
+        let at = (w.doc + 1).min(w.docs.len());
+        w.docs.insert(at, d);
+        self.open(&rel, false, false);
+    }
+
+    /// Asks where to save an untitled buffer, then makes it that file, keeping what was typed and undone.
+    pub fn save_as(&mut self, i: usize, tx: &mut Tx) {
+        let Some(w) = self.ws() else { return };
+        let Some(d) = w.docs.get(i).filter(|d| d.is_untitled() && !d.edit.saving) else { return };
+        let (root, rel) = (w.root().clone(), d.rel.clone());
+        let o = FileDialogOptions { title: "Save".into(), directory: Some(root.clone()), file_name: Some(format!("{}.txt", d.name())), ..Default::default() };
+        tx.save_file(o, move |a: &mut App, answer, _| {
+            let Ok(Some(path)) = answer else { return };
+            let Some(d) = a.spaces.iter_mut().find(|w| *w.root() == root).and_then(|w| w.docs.iter_mut().find(|d| d.rel == rel)) else { return };
+            let Some(text) = d.content.as_ref().map(|c| c.text.clone()) else { return };
+            d.edit.saving = true;
+            a.task(move || {
+                let result = crate::save::write_new(&path, &text);
+                Msg::SavedAs { root, rel, path, text, result }
+            });
+        });
+    }
+
+    /// An untitled buffer saved: it becomes the file, in this worktree if it is in it.
+    fn saved_as(&mut self, root: &Path, rel: &str, path: PathBuf, text: Arc<String>, result: crate::save::SaveResult) {
+        let Some(w) = self.spaces.iter_mut().find(|w| w.root() == root) else { return };
+        let Some(d) = w.docs.iter_mut().find(|d| d.rel == rel) else { return };
+        d.edit.saving = false;
+        let recovered = match result {
+            Ok(r) => r,
+            Err(crate::save::SaveError::Io(e)) => return self.say(format!("Not saved: {e}")),
+            Err(crate::save::SaveError::Conflict(_)) => return self.say("The file changed while saving. Save again to replace it"),
+        };
+        let path = path.canonicalize().unwrap_or(path);
+        let new = path.strip_prefix(root).map_or_else(|_| path.to_string_lossy().into_owned(), |r| r.to_string_lossy().into_owned());
+        // Another tab may have the file open already: this one takes its place.
+        if let Some(i) = w.docs.iter().position(|o| o.rel == new && !o.edit.dirty()) {
+            w.docs.remove(i);
+            w.doc = w.doc.min(w.docs.len().saturating_sub(1));
+        }
+        let Some(d) = w.docs.iter_mut().find(|d| d.rel == rel) else { return };
+        let same = d.content.as_ref().is_some_and(|c| c.text == text);
+        (d.path, d.rel) = (path, new.clone());
+        d.edit.disk = (!same).then_some(text);
+        if let Some(kept) = recovered {
+            self.say(format!("Saved. A simultaneous external change was kept at {}", kept.display()));
+        }
+        // Read back for its colours and changes; what was typed meanwhile stays.
+        self.load(new);
         self.start_lsp();
         self.keep_open();
     }
@@ -980,6 +1041,9 @@ impl App {
     }
 
     pub fn load(&mut self, rel: String) {
+        if doc::is_untitled(&rel) {
+            return;
+        }
         let Some(w) = self.ws() else { return };
         let foreground = w.current().is_some_and(|d| d.rel == rel);
         self.loads.request(w.root().join(rel), foreground);
@@ -1341,7 +1405,7 @@ impl App {
     /// Looks up who wrote the current file's lines once it has been looked at for a moment; one
     /// file at a time, given up on when left or too slow.
     fn poll_blame(&mut self, clock: f64, tx: &mut Tx) {
-        let want = self.doc().filter(|d| self.blames() && d.blame.is_none() && !d.rel.starts_with('/')
+        let want = self.doc().filter(|d| self.blames() && d.blame.is_none() && !d.rel.starts_with('/') && !d.is_untitled()
             && d.content.as_ref().is_some_and(|c| c.note.is_none() && c.lines.len() <= BLAME_LINES)).map(|d| d.path.clone());
         if let Some(b) = &self.blaming {
             if want.as_ref() != Some(&b.path) || clock - b.since > BLAME_LIMIT {
@@ -1417,7 +1481,7 @@ impl App {
             && self.ws().is_some_and(|w| w.listed)
         {
             self.follow = false;
-            if let Some(rel) = self.doc().map(|d| d.rel.clone()).filter(|r| !r.starts_with('/'))
+            if let Some(rel) = self.doc().map(|d| d.rel.clone()).filter(|r| !r.starts_with('/') && !doc::is_untitled(r))
                 && let Some(w) = self.ws_mut()
             {
                 if w.files.contains(&rel) {
@@ -1664,6 +1728,7 @@ impl App {
                 return false;
             }
             Msg::Switched(result) => self.switched(result),
+            Msg::SavedAs { root, rel, path, text, result } => self.saved_as(&root, &rel, path, text, result),
             Msg::Saved { path, text, result } => {
                 let ok = matches!(result, Ok(None));
                 self.saved_doc(&path, text, result);
@@ -1964,7 +2029,7 @@ impl App {
                 self.save_settings();
             }
             Action::DismissHover => {}
-            Action::Save if self.editor_tab == EditorTab::File => self.save_doc(),
+            Action::Save if self.editor_tab == EditorTab::File => self.save_doc(tx),
             Action::Save => return false,
             Action::Undo | Action::Redo | Action::EditCopy | Action::EditCut | Action::EditPaste | Action::EditSelectAll
             | Action::ToggleComment | Action::MoveLineUp | Action::MoveLineDown | Action::CopyLineUp | Action::CopyLineDown
@@ -2028,6 +2093,7 @@ impl App {
             Action::Find => self.open_find(tx),
             Action::FindReplace => self.open_replace(tx),
             Action::NewFile | Action::NewFolder => self.ask_new(action == Action::NewFile, tx),
+            Action::NewUntitled => self.new_untitled(),
             Action::FindNext => self.find_step(true),
             Action::FindPrevious => self.find_step(false),
             Action::SearchProject => self.open_search(tx),

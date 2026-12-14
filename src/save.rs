@@ -225,6 +225,12 @@ impl Staged {
     }
 }
 
+/// Saves as a file chosen in a Save dialog, which has already asked before replacing one.
+pub fn write_new(path: &Path, text: &str) -> SaveResult {
+    let disk = Disk::at(&target(path)?)?;
+    write(path, text, "", Some(disk))
+}
+
 pub fn write(path: &Path, text: &str, base: &str, confirmed: Option<Disk>) -> SaveResult {
     let dest = target(path)?;
     let disk = Disk::at(&dest)?;
