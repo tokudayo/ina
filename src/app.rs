@@ -251,6 +251,8 @@ pub struct App {
     blaming: Option<Blaming>,
     /// The file to look up once it has been looked at for a moment, and when.
     blame_due: Option<(PathBuf, f64)>,
+    /// Files given to open before any project had opened.
+    opening: Vec<PathBuf>,
     /// Reveal the current file once the Files panel is visible and listed.
     pub follow: bool,
     /// A project being dragged in the sidebar, and how far, once past a click.
@@ -306,7 +308,7 @@ impl App {
             available, on: BTreeSet::new(), registry: Registry::default(), missing: BTreeMap::new(), shell: ShellCommand::default(), checked: 0, file, keys, settings: None, palette: None, find: None, search: Search::default(), history: History::default(), asked: None, pointer: None, careted: None, take_caret: false, code_focused: false,
             detached_diff: rune_kit::diff::DiffState::new(Vec::new()),
             detached_edit: rune::TextEdit::new(""),
-            editor_tab: EditorTab::File, tab_shown: (0, EditorTab::File, 0, 0), zoom: 0.0, split: false, welcome_height: 0.0, blame: false, blaming: None, blame_due: None, follow: false, lift: None,
+            editor_tab: EditorTab::File, tab_shown: (0, EditorTab::File, 0, 0), zoom: 0.0, split: false, welcome_height: 0.0, blame: false, blaming: None, blame_due: None, opening: Vec::new(), follow: false, lift: None,
             held: false, cycling: None, save_frame: None,
         }
     }
@@ -497,15 +499,39 @@ impl App {
     /// Takes what was dropped on the window: folders are projects, files open if they are here.
     pub fn dropped(&mut self, paths: &[PathBuf]) {
         for p in paths {
-            let here = self.ws().and_then(|w| p.strip_prefix(w.root()).ok()).map(|r| r.to_string_lossy().into_owned());
             if p.is_dir() {
                 self.open_project(p.clone(), Some(p.clone()));
-            } else if let Some(rel) = here {
-                self.go(&rel, None, false);
+            } else if self.spaces.is_empty() {
+                // Before a project has opened, as when Ina is started by opening a file. With none
+                // to wait for, the file's folder is one.
+                if self.saved.projects.is_empty() && self.opening.is_empty()
+                    && let Some(dir) = p.parent()
+                {
+                    self.open_project(dir.to_owned(), Some(dir.to_owned()));
+                }
+                self.opening.push(p.clone());
             } else {
-                self.say("Only files of this worktree can be shown. Drop their folder to open it");
+                self.open_file(p);
             }
         }
+    }
+
+    /// Opens a file from elsewhere: in the worktree that has it, deepest first, switching to it;
+    /// otherwise in this one, by its whole path.
+    fn open_file(&mut self, p: &Path) {
+        let p = p.canonicalize().unwrap_or_else(|_| p.to_owned());
+        let owner = self.spaces.iter().enumerate().filter(|(_, w)| p.starts_with(w.root()))
+            .max_by_key(|(_, w)| w.root().components().count()).map(|(i, _)| i);
+        let rel = match owner {
+            Some(i) => {
+                if i != self.active {
+                    self.activate(i);
+                }
+                p.strip_prefix(self.spaces[i].root()).unwrap_or(&p).to_string_lossy().into_owned()
+            }
+            None => p.to_string_lossy().into_owned(),
+        };
+        self.go(&rel, None, false);
     }
 
     /// Runs `poll` again soon.
@@ -617,6 +643,9 @@ impl App {
         }
         self.start_lsp();
         self.save();
+        for p in std::mem::take(&mut self.opening) {
+            self.open_file(&p);
+        }
     }
 
     /// Remembers the files open in this worktree.

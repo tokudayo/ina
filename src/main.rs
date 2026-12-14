@@ -67,11 +67,7 @@ pub fn build() -> rune::App<App> {
         .chrome(Chrome { traffic_lights: Some((14.0, 11.0)), drag_regions: true, ..Chrome::DEFAULT })
         // A settings file behind a link isn't watched, so look when the window comes back.
         .on_focus(|a, on, _| if on { a.reload_settings() })
-        .on_open_files(|a, paths, _| {
-            for p in paths.iter().filter(|p| p.is_dir()) {
-                a.open_project(p.clone(), Some(p.clone()));
-            }
-        })
+        .on_open_files(|a, paths, _| a.dropped(paths))
         .on_modifiers(|a, mods, tx| a.modifiers(mods, tx))
         .on_ime(|a, i, tx| a.ime(i, tx))
         .on_close_request(|a, tx| if a.may_quit(tx) { CloseResponse::Close } else { CloseResponse::Defer })

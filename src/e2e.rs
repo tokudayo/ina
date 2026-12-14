@@ -1345,6 +1345,16 @@ fn the_whole_app() {
         ui.key(Key::Escape, Mods::default());
     }
 
+    // A file dropped from elsewhere opens by its whole path; one of this worktree, as its own.
+    let loose = cfg.join("loose.txt");
+    std::fs::write(&loose, "from finder\n").unwrap();
+    let loose = loose.canonicalize().unwrap();
+    ui.rt.state.dropped(std::slice::from_ref(&loose));
+    ui.until("the loose file", |a| a.doc().is_some_and(|d| d.path == loose && d.content.as_ref().is_some_and(|c| c.text.as_str() == "from finder\n")));
+    ui.cmd('w');
+    ui.rt.state.dropped(&[d.join("notes.md")]);
+    ui.until("the worktree's file", |a| rel(a) == Some("notes.md"));
+
     // A second project, dragged by its name above the first, goes there with its worktree and stays there.
     let two = repo("e2e-two");
     ui.rt.state.dropped(std::slice::from_ref(&two));
