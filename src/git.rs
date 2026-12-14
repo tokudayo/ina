@@ -312,40 +312,108 @@ pub fn log(dir: &Path, n: usize) -> Vec<Commit> {
 #[derive(Debug, Default, PartialEq)]
 pub struct Blame {
     pub lines: Vec<u16>,
-    /// What to say, and the commit; none for what isn't committed.
-    pub who: Vec<(String, Option<String>)>,
+    pub who: Vec<Who>,
 }
 
-pub fn blame(dir: &Path, path: &str) -> Option<Blame> {
-    let out = run(dir, &["blame", "--porcelain", "--no-textconv", "--", path])?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    Some(parse_blame(&String::from_utf8_lossy(&out), now))
+/// A commit that wrote lines; no id for what isn't committed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Who {
+    pub author: String,
+    /// Seconds since the epoch.
+    pub time: u64,
+    pub summary: String,
+    pub id: Option<String>,
 }
 
-fn parse_blame(out: &str, now: u64) -> Blame {
+impl Who {
+    /// Who, and how long ago.
+    pub fn said(&self, now: u64) -> String {
+        match self.id {
+            Some(_) => format!("{}, {}", self.author, ago(now.saturating_sub(self.time))),
+            None => "Not committed yet".into(),
+        }
+    }
+}
+
+impl Blame {
+    /// Lines `first..=last` were replaced by ones `grown` more: what they say isn't committed.
+    pub fn edited(&mut self, first: usize, last: usize, grown: isize) {
+        let n = self.lines.len();
+        if first >= n {
+            return;
+        }
+        let none = match self.who.iter().position(|w| w.id.is_none()) {
+            Some(i) => i,
+            None => {
+                self.who.push(Who { author: String::new(), time: 0, summary: String::new(), id: None });
+                self.who.len() - 1
+            }
+        };
+        let none = none.min(usize::from(u16::MAX)) as u16;
+        let end = (last + 1).min(n);
+        let now = (end - first).saturating_add_signed(grown);
+        self.lines.splice(first..end, std::iter::repeat_n(none, now));
+    }
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Blame `path`, or `contents` in its place when given. `child` holds git while it runs, so it can
+/// be stopped from elsewhere.
+pub fn blame(dir: &Path, path: &str, contents: Option<&str>, child: &std::sync::Mutex<Option<std::process::Child>>) -> Option<Blame> {
+    let mut args = vec!["blame", "--porcelain", "--no-textconv"];
+    if contents.is_some() {
+        args.extend(["--contents", "-"]);
+    }
+    args.extend(["--", path]);
+    let mut c = git(dir).args(&args).stdin(if contents.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).spawn().ok()?;
+    let (stdin, mut stdout) = (c.stdin.take(), c.stdout.take().expect("piped stdout"));
+    *child.lock().ok()? = Some(c);
+    // git reads all of the contents before it writes anything.
+    if let (Some(mut w), Some(text)) = (stdin, contents) {
+        let _ = std::io::Write::write_all(&mut w, text.as_bytes());
+    }
+    let mut out = Vec::new();
+    let read = stdout.read_to_end(&mut out);
+    let mut c = child.lock().ok()?.take()?;
+    let ok = c.wait().ok()?.success();
+    read.ok()?;
+    ok.then(|| parse_blame(&String::from_utf8_lossy(&out)))
+}
+
+fn parse_blame(out: &str) -> Blame {
     let mut b = Blame::default();
     let mut known: std::collections::HashMap<String, u16> = Default::default();
-    let (mut id, mut author, mut time, mut fresh) = (String::new(), String::new(), 0, false);
+    let (mut id, mut author, mut summary, mut time, mut fresh) = (String::new(), String::new(), String::new(), 0, false);
     for line in out.split('\n') {
         if line.starts_with('\t') {
             let at = *known.entry(id.clone()).or_insert_with(|| {
                 let none = id.bytes().all(|b| b == b'0');
-                let said = if none { "Not committed".into() } else { format!("{author}, {}", ago(now.saturating_sub(time))) };
-                b.who.push((said, (!none).then(|| id.clone())));
+                b.who.push(Who { author: author.clone(), time, summary: summary.clone(), id: (!none).then(|| id.clone()) });
                 (b.who.len() - 1).min(usize::from(u16::MAX)) as u16
             });
             b.lines.push(at);
             fresh = false;
         } else if let Some(a) = line.strip_prefix("author ") {
-            author = a.to_owned();
+            author = one_line(a);
         } else if let Some(t) = line.strip_prefix("author-time ") {
             time = t.parse().unwrap_or(0);
+        } else if let Some(s) = line.strip_prefix("summary ") {
+            summary = one_line(s);
         } else if !fresh && let Some((sha, _)) = line.split_once(' ').filter(|x| x.0.len() >= 40 && x.0.bytes().all(|b| b.is_ascii_hexdigit())) {
             id = sha.to_owned();
             fresh = true;
         }
     }
     b
+}
+
+/// What a commit says, on one line: control characters, as a stray `\r` or tab, become spaces,
+/// and runs of space one.
+fn one_line(s: &str) -> String {
+    s.split(|c: char| c.is_control() || c.is_whitespace()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// How long ago, in one unit.
@@ -461,13 +529,23 @@ pub mod tests {
     #[test]
     fn commits_and_who_wrote_what() {
         let d = repo("log");
-        assert!(log(&d, 5).is_empty() && blame(&d, "f").is_none());
+        let held = Default::default();
+        assert!(log(&d, 5).is_empty() && blame(&d, "f", None, &held).is_none());
         sh(&d, "printf 'one\\ntwo\\n' > f; git add f; git commit -qm 'first | x'; printf 'author evil\\n' >> f; git commit -qam second; echo new >> f");
         let l = log(&d, 5);
         assert_eq!(l.iter().map(|c| &*c.subject).collect::<Vec<_>>(), ["second", "first | x"]);
-        let b = blame(&d, "f").unwrap();
+        let mut b = blame(&d, "f", None, &held).unwrap();
         assert_eq!(b.lines, [0, 0, 1, 2]);
-        assert!(b.who[0].0.starts_with("t, ") && b.who[1].1.as_ref() == Some(&l[0].id) && b.who[2] == ("Not committed".into(), None));
+        assert!(b.who[0].said(now()).starts_with("t, ") && b.who[0].summary == "first | x" && b.who[1].id.as_ref() == Some(&l[0].id) && b.who[2].id.is_none());
+        // What the editor has, not the disk.
+        let typed = blame(&d, "f", Some("one\nmine\ntwo\n"), &held).unwrap();
+        assert_eq!(typed.lines, [0, 1, 0]);
+        // Line 1 becomes two lines, then lines 2 and 3 go.
+        b.edited(1, 1, 1);
+        assert_eq!(b.lines, [0, 2, 2, 1, 2]);
+        b.edited(2, 3, -1);
+        assert_eq!(b.lines, [0, 2, 2, 2]);
+        assert_eq!(one_line(" a\r\tb  c\u{7}"), "a b c");
         assert_eq!((ago(59), ago(60), ago(90_000)), ("just now".into(), "1 minute ago".into(), "1 day ago".into()));
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -482,7 +560,7 @@ pub mod tests {
         crate::search::project(&d, "a", &Default::default());
         crate::search::files(&d);
         log(&d, 5);
-        blame(&d, "a");
+        blame(&d, "a", None, &Default::default());
         assert!(!d.join("ran").exists());
         std::fs::remove_dir_all(d).unwrap();
     }

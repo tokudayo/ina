@@ -30,7 +30,7 @@ pub enum Action {
     Save, Undo, Redo, EditCopy, EditCut, EditPaste, EditSelectAll,
     ToggleComment, MoveLineUp, MoveLineDown, CopyLineUp, CopyLineDown, AddCaretAbove, AddCaretBelow, SelectNext, SelectAllFound,
     QuickOpen, Commands, GoToLine, GoToSymbol, Find, FindReplace, FindNext, FindPrevious, SearchProject,
-    Definition, References, Back, Forward, SplitDiff, CopyPath, ZoomIn, ZoomOut, ZoomReset, Review, ReviewBranch, Preview, ToggleBlame,
+    Definition, References, Back, Forward, SplitDiff, CopyPath, ZoomIn, ZoomOut, ZoomReset, Review, ReviewBranch, Preview, ToggleBlame, ToggleInlineBlame,
 }
 
 impl Action {
@@ -99,6 +99,7 @@ pub static ACTIONS: &[Def] = &[
     def(A::Review, "review", "Files and tabs", "Review uncommitted changes", Anywhere, &["cmd+shift+r"]),
     def(A::ReviewBranch, "review_branch", "Files and tabs", "Review the branch", Anywhere, &["cmd+alt+r"]),
     def(A::ToggleBlame, "toggle_blame", "Files and tabs", "Show who wrote each line", Anywhere, &["cmd+shift+b"]),
+    def(A::ToggleInlineBlame, "toggle_inline_blame", "Files and tabs", "Show who changed the current line", Anywhere, &[]),
     def(A::Preview, "preview", "Files and tabs", "Show Markdown as it reads", Anywhere, &["cmd+shift+v"]),
     def(A::SplitDiff, "split_diff", "Files and tabs", "Show diffs side by side or in one column", Anywhere, &["cmd+shift+d"]),
     def(A::CopyPath, "copy_path", "Files and tabs", "Copy the file's path", Anywhere, &["cmd+alt+c"]),

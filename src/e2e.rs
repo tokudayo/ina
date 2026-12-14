@@ -857,7 +857,22 @@ fn the_whole_app() {
     ui.until("who wrote it", |a| a.doc().unwrap().blame.as_ref().is_some_and(|b| b.lines.len() >= 2));
     assert!(ui.texts().iter().any(|t| t.starts_with("t, ")));
     ui.cmd_shift('b');
-    assert!(ui.rt.state.doc().unwrap().blame.is_none());
+    assert!(!ui.texts().iter().any(|t| t.starts_with("t, ") && !t.contains(" • ")), "the gutter goes");
+    // The caret's line says who changed it last, at its end; and once typed in, that it isn't committed.
+    ui.click("code:notes.md");
+    ui.rt.update(|a, _| a.ws_mut().and_then(crate::workspace::Workspace::current_mut).unwrap().edit.put(0, 0));
+    ui.frame();
+    assert!(ui.texts().iter().any(|t| t.starts_with("t, ") && t.ends_with(" • x")), "{:?}", ui.texts());
+    ui.key(Key::Text("z".into()), Mods::default());
+    assert!(ui.rt.find("inline-blame").is_none(), "not while typing");
+    ui.pass(20);
+    ui.frame();
+    assert!(ui.texts().iter().any(|t| t == "Not committed yet"));
+    ui.cmd('z');
+    ui.rt.update(|a, tx| { a.perform(Action::ToggleInlineBlame, tx); });
+    ui.frame();
+    assert!(ui.rt.state.doc().unwrap().blame.is_none() && ui.rt.find("inline-blame").is_none());
+    ui.rt.update(|a, tx| { a.perform(Action::ToggleInlineBlame, tx); });
     ui.click("tab-files");
     // Markdown as it reads.
     sh(&d, "git checkout -q notes.md; printf '# Big title\n\n- point\n' > read.md");

@@ -1008,11 +1008,12 @@ fn line(a: &App, t: &Theme, i: usize, part: std::ops::Range<usize>, font: TextSt
     // Said once for each run of lines.
     if let Some(b) = &d.blame
         && let Some(at) = b.lines.get(i).filter(|at| i == 0 || b.lines.get(i - 1) != Some(at))
-        && let Some((said, id)) = b.who.get(usize::from(*at))
+        && a.blame
+        && let Some(who) = b.who.get(usize::from(*at))
     {
+        let said = who.said(crate::git::now());
         let mut e = row().absolute(20.0, 0.0).w(170.0).h(lh).center_y().child(text(said.clone()).font(t.kit.ty.small).color(t.kit.c.text_faint).truncate());
-        if let Some(id) = id.clone() {
-            let said = said.clone();
+        if let Some(id) = who.id.clone() {
             e = e.cursor(Cursor::Pointer).on_press(move |a: &mut App, tx: &mut Tx| { tx.instant(); a.open_review(Against::Commit(id.clone(), said.clone()), tx) });
         }
         number = number.child(e);
@@ -1060,9 +1061,10 @@ fn line(a: &App, t: &Theme, i: usize, part: std::ops::Range<usize>, font: TextSt
         el().key("link").absolute(x(r.start), lh - 3.0).size(x(r.end) - x(r.start), 1.0).fill(t.accent).inert()
     });
     let linked = link.is_some();
+    let blamed = if offset == 0 { inline_blame(a, t, d, i, &full[..end], adv, font, gutter) } else { None };
     let mut body = row().grow(1.0).h(lh).children(guides).children(under)
         .child(rich(s, spans).font(font).color(t.fg).nowrap())
-        .children(problems).children(link).children(caret);
+        .children(problems).children(link).children(blamed).children(caret);
     if here {
         body = body.fill(t.accent.alpha(0.10));
     }
@@ -1082,6 +1084,43 @@ fn line(a: &App, t: &Theme, i: usize, part: std::ops::Range<usize>, font: TextSt
         a.code_menu(i, byte, p.window(), tx);
     }).cursor(if linked { Cursor::Pointer } else { Cursor::Text });
     row().w_full().h(lh).child(number).child(body)
+}
+
+/// The commit that last changed line `i`, after its first row, while the caret rests on it alone.
+#[allow(clippy::too_many_arguments)]
+fn inline_blame(a: &App, t: &Theme, d: &Doc, i: usize, shown: &str, adv: f32, font: TextStyle, gutter: f32) -> Option<El> {
+    if !a.cfg.inline_blame || !a.code_focused || d.edit.typing() || !d.edit.preedit.is_empty() || d.editable_diff() {
+        return None;
+    }
+    let c = d.content.as_ref()?;
+    let range = d.edit.range();
+    let (line, _) = c.place(d.edit.head);
+    if line != i || c.place(range.start).0 != c.place(range.end).0 {
+        return None;
+    }
+    let b = d.blame.as_ref()?;
+    let who = b.who.get(usize::from(*b.lines.get(i)?))?;
+    let said = match &who.id {
+        Some(_) if who.summary.is_empty() => who.said(crate::git::now()),
+        Some(_) => format!("{} • {}", who.said(crate::git::now()), clip(&who.summary, BLAME_SUMMARY)),
+        None => who.said(0),
+    };
+    let x = crate::edit::x_of(shown, shown.len(), adv, font) + 6.0 * adv;
+    // Within the pane, as it is scrolled.
+    let room = d.width.get() + d.scroll.get()[0] - gutter - x - 16.0;
+    (room > 40.0).then(|| row().key("inline-blame").absolute(x, 0.0).w(room).h(font.line_height).center_y().inert()
+        .child(text(said).font(t.kit.ty.small).color(t.kit.c.text_faint.alpha(0.6)).nowrap().truncate()))
+}
+
+/// The most of a commit's subject said after a line.
+const BLAME_SUMMARY: usize = 50;
+
+/// `s` cut to `n` characters, with an ellipsis where it was cut.
+fn clip(s: &str, n: usize) -> std::borrow::Cow<'_, str> {
+    match s.char_indices().nth(n) {
+        Some((at, _)) => format!("{}…", s[..at].trim_end()).into(),
+        None => s.into(),
+    }
 }
 
 /// Where a card for line `i` goes, by where in it the pointer is: where the pane has room.

@@ -38,7 +38,7 @@ pub enum Msg {
     Project { root: PathBuf, trees: Vec<Worktree>, activate: Option<PathBuf> },
     /// What a scan looked at again, as its [`Need`] asked.
     Scanned { root: PathBuf, listing: Option<Listing>, changes: Option<Changes>, commits: Option<Vec<git::Commit>>, trees: Option<Vec<Worktree>> },
-    Blamed { path: PathBuf, blame: git::Blame },
+    Blamed { path: PathBuf, version: u64, blame: Option<git::Blame> },
     Loaded { path: PathBuf, content: Box<Loaded> },
     Saved { path: PathBuf, text: Arc<String>, result: crate::save::SaveResult },
     Coloured { path: PathBuf, version: u64, tokens: Vec<(std::ops::Range<u32>, rune_kit::syntax::Syntax)>, hunks: Option<Vec<crate::marks::Hunk>>, widest: usize },
@@ -234,7 +234,9 @@ pub struct App {
     pub welcome_height: f32,
     pub blame: bool,
     /// The file whose lines are being looked up.
-    blaming: Option<PathBuf>,
+    blaming: Option<Blaming>,
+    /// The file to look up once it has been looked at for a moment, and when.
+    blame_due: Option<(PathBuf, f64)>,
     /// Reveal the current file once the Files panel is visible and listed.
     pub follow: bool,
     /// A project being dragged in the sidebar, and how far, once past a click.
@@ -248,6 +250,28 @@ pub struct App {
 }
 
 const SETTLE: f64 = 0.15;
+/// How long a file is looked at before who wrote it is looked up, and the longest that may take.
+const BLAME_AFTER: f64 = 0.25;
+const BLAME_LIMIT: f64 = 10.0;
+/// Files longer than this aren't blamed.
+const BLAME_LINES: usize = 50_000;
+
+/// git, finding who wrote a file's lines.
+struct Blaming {
+    path: PathBuf,
+    since: f64,
+    child: Arc<std::sync::Mutex<Option<std::process::Child>>>,
+}
+
+impl Blaming {
+    fn stop(&self) {
+        if let Ok(mut c) = self.child.lock()
+            && let Some(c) = c.as_mut()
+        {
+            let _ = c.kill();
+        }
+    }
+}
 /// How often a worktree out of sight looks at its changes again while they change.
 const BACKGROUND: f64 = 2.0;
 
@@ -268,7 +292,7 @@ impl App {
             available, on: BTreeSet::new(), registry: Registry::default(), missing: BTreeMap::new(), checked: 0, file, keys, settings: None, palette: None, find: None, search: Search::default(), history: History::default(), asked: None, pointer: None, careted: None, take_caret: false, code_focused: false,
             detached_diff: rune_kit::diff::DiffState::new(Vec::new()),
             detached_edit: rune::TextEdit::new(""),
-            editor_tab: EditorTab::File, tab_shown: (0, EditorTab::File, 0, 0), zoom: 0.0, split: false, welcome_height: 0.0, blame: false, blaming: None, follow: false, lift: None,
+            editor_tab: EditorTab::File, tab_shown: (0, EditorTab::File, 0, 0), zoom: 0.0, split: false, welcome_height: 0.0, blame: false, blaming: None, blame_due: None, follow: false, lift: None,
             held: false, cycling: None, save_frame: None,
         }
     }
@@ -1237,6 +1261,69 @@ impl App {
     }
 
     /// Takes everything that arrived from other threads. True when the view should run again.
+    /// Whether who wrote each line shows anywhere.
+    pub fn blames(&self) -> bool {
+        self.blame || self.cfg.inline_blame
+    }
+
+    /// Once nothing shows who wrote each line, what was found goes.
+    fn forget_blame(&mut self) {
+        if self.blames() {
+            return;
+        }
+        self.spaces.iter_mut().flat_map(|w| &mut w.docs).for_each(|d| d.blame = None);
+        if let Some(b) = self.blaming.take() {
+            b.stop();
+        }
+        self.blame_due = None;
+    }
+
+    /// Looks up who wrote the current file's lines once it has been looked at for a moment; one
+    /// file at a time, given up on when left or too slow.
+    fn poll_blame(&mut self, clock: f64, tx: &mut Tx) {
+        let want = self.doc().filter(|d| self.blames() && d.blame.is_none() && !d.rel.starts_with('/')
+            && d.content.as_ref().is_some_and(|c| c.note.is_none() && c.lines.len() <= BLAME_LINES)).map(|d| d.path.clone());
+        if let Some(b) = &self.blaming {
+            if want.as_ref() != Some(&b.path) || clock - b.since > BLAME_LIMIT {
+                b.stop();
+                // Too slow: say nothing for this file rather than ask again.
+                if want.as_ref() == Some(&b.path) && let Some(d) = self.ws_mut().and_then(Workspace::current_mut) {
+                    d.blame = Some(git::Blame::default());
+                }
+                self.blaming = None;
+            } else {
+                tx.wake_after(Duration::from_secs_f64(b.since + BLAME_LIMIT - clock + 0.01));
+                return;
+            }
+        }
+        let Some(path) = want else {
+            self.blame_due = None;
+            return;
+        };
+        let due = match &self.blame_due {
+            Some((p, due)) if *p == path => *due,
+            _ => {
+                self.blame_due = Some((path, clock + BLAME_AFTER));
+                tx.wake_after(Duration::from_secs_f64(BLAME_AFTER + 0.005));
+                return;
+            }
+        };
+        // Not while typing: the lines found are moved along as they are edited.
+        let typing = self.doc().is_some_and(|d| d.edit.typing());
+        if clock < due || typing {
+            tx.wake_after(Duration::from_secs_f64((due - clock).max(0.05) + 0.005));
+            return;
+        }
+        self.blame_due = None;
+        let (Some(d), Some(root)) = (self.doc(), self.ws().map(|w| w.root().clone())) else { return };
+        let (rel, version) = (d.rel.clone(), d.edit.version);
+        let text = d.edit.dirty().then(|| d.content.as_ref().map(|c| c.text.clone())).flatten();
+        let child: Arc<std::sync::Mutex<Option<std::process::Child>>> = Arc::default();
+        self.blaming = Some(Blaming { path: path.clone(), since: clock, child: child.clone() });
+        tx.wake_after(Duration::from_secs_f64(BLAME_LIMIT + 0.01));
+        self.task(move || Msg::Blamed { path, version, blame: git::blame(&root, &rel, text.as_deref().map(String::as_str), &child) });
+    }
+
     pub fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.clock = clock;
         let mut changed = false;
@@ -1292,13 +1379,7 @@ impl App {
             d.set_mode(mode);
             changed |= d.mode() != was;
         }
-        let blame = self.doc().filter(|d| self.blame && !d.edit.dirty() && d.blame.is_none() && d.content.as_ref().is_some_and(|c| c.note.is_none())).map(|d| (d.path.clone(), d.rel.clone()));
-        if let Some((path, rel)) = blame.filter(|b| self.blaming.as_ref() != Some(&b.0))
-            && let Some(root) = self.ws().map(|w| w.root().clone())
-        {
-            self.blaming = Some(path.clone());
-            self.task(move || Msg::Blamed { path, blame: git::blame(&root, &rel).unwrap_or_default() });
-        }
+        self.poll_blame(clock, tx);
         self.follow_tab(tx);
         changed |= self.update_palette();
         changed |= self.update_preview(tx);
@@ -1397,10 +1478,17 @@ impl App {
                 let Some(p) = self.palette.as_mut().filter(|_| here) else { return false };
                 p.files = Some(files);
             }
-            Msg::Blamed { path, blame } => {
-                self.blaming = None;
+            Msg::Blamed { path, version, blame } => {
+                if self.blaming.as_ref().is_some_and(|b| b.path == path) {
+                    self.blaming = None;
+                }
                 let Some(d) = self.ws_mut().and_then(|w| w.docs.iter_mut().find(|d| d.path == path)) else { return false };
-                d.blame = Some(blame);
+                // Typed in meanwhile: looked up again once it rests.
+                if d.edit.version != version {
+                    return false;
+                }
+                // What git can't say, or took too long to, isn't asked again until the file reloads.
+                d.blame = Some(blame.unwrap_or_default());
             }
             Msg::Reviewed { seq, patch } => return self.reviewed(seq, &patch),
             Msg::ReviewWritten { root, kind, path, error } => self.review_written(&root, kind, path, error),
@@ -1869,9 +1957,15 @@ impl App {
             Action::ReviewBranch => self.open_review(Against::BRANCH, tx),
             Action::ToggleBlame => {
                 self.blame = !self.blame;
-                if !self.blame {
-                    self.spaces.iter_mut().flat_map(|w| &mut w.docs).for_each(|d| d.blame = None);
+                self.forget_blame();
+            }
+            Action::ToggleInlineBlame => {
+                let on = !self.cfg.inline_blame;
+                match self.file.set("editor.inline_blame", &serde_json::json!(on)) {
+                    Ok(()) => self.apply_settings(),
+                    Err(e) => self.say(e),
                 }
+                self.forget_blame();
             }
             Action::Preview => {
                 if self.editor_tab != EditorTab::File { return false; }

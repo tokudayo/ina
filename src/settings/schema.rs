@@ -63,6 +63,8 @@ pub struct Config {
     pub font_size: f32,
     pub wrap_column: usize,
     pub auto_close_brackets: bool,
+    /// The commit that last changed the caret's line, after it.
+    pub inline_blame: bool,
     /// The next and previous editor tab are the ones used last, not the ones beside it.
     pub tabs_by_recent: bool,
     pub terminal_font_size: f32,
@@ -109,6 +111,7 @@ impl Schema {
                     Opt { about: "Maximum characters per display line. Set to 0 to turn wrapping off.", ..opt("editor.wrap_column", "Wrap lines at", Kind::Number { min: 0.0, max: crate::doc::MAX_COLUMNS as f64, whole: true }, json!(0)) },
                     Opt { about: "Typing the closing one goes over it", ..opt("editor.auto_close_brackets", "Close brackets as they are opened", Kind::Bool, json!(true)) },
                     Opt { about: "For the next and previous editor tab; hold the modifier and press again to go further back", ..opt("editor.tabs_by_recent", "Switch tabs in the order they were used", Kind::Bool, json!(false)) },
+                    Opt { about: "Who last changed the caret's line, and when, at its end", ..opt("editor.inline_blame", "Show who changed the current line", Kind::Bool, json!(true)) },
                 ] },
                 Section { id: "sidebar", title: "Sidebar", help: "How the changes and a search's results are laid out", options: vec![
                     opt("sidebar.changes_as_tree", "Show changes in their folders", Kind::Bool, json!(true)),
@@ -190,6 +193,7 @@ impl Schema {
             font_size: number("appearance.font_size") as f32,
             wrap_column: number("editor.wrap_column") as usize,
             auto_close_brackets: v("editor.auto_close_brackets") == true,
+            inline_blame: v("editor.inline_blame") == true,
             tabs_by_recent: v("editor.tabs_by_recent") == true,
             terminal_font_size: number("terminal.font_size") as f32,
             changes_tree: v("sidebar.changes_as_tree") == true,

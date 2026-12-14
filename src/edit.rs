@@ -119,6 +119,11 @@ impl Edit {
         self.disk.is_some()
     }
 
+    /// Typed in, and not yet paused.
+    pub fn typing(&self) -> bool {
+        self.due.is_some()
+    }
+
     /// One caret, here: the others go.
     pub fn put(&mut self, anchor: usize, head: usize) {
         (self.anchor, self.head, self.goal, self.broken) = (anchor, head, None, true);
@@ -320,7 +325,10 @@ impl Doc {
             }
             true
         });
-        (self.diff, self.blame, self.marked, self.preview) = (None, None, None, false);
+        if let Some(b) = &mut self.blame {
+            b.edited(first, last, grown);
+        }
+        (self.diff, self.marked, self.preview) = (None, None, false);
         old
     }
 
