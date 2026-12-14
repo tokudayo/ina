@@ -56,6 +56,11 @@ pub fn build() -> rune::App<App> {
         .menu_item(rune::MenuItem::new("Check for Updates…", |a: &mut App, tx| {
             a.perform(settings::keymap::Action::CheckForUpdates, tx);
         }))
+        // In the app menu, under About, as in every Mac app.
+        .menu_item(rune::MenuItem::separator())
+        .menu_item(rune::MenuItem::new("Settings…", |a: &mut App, tx| {
+            a.perform(settings::keymap::Action::Settings, tx);
+        }).key_equivalent("cmd+comma".parse().expect("valid settings shortcut")).keys_first())
         .menu_item(rune::MenuItem::new("Close Tab", |a: &mut App, tx| {
             a.perform(settings::keymap::Action::CloseTab, tx);
         }).menu("File").key_equivalent("cmd+w".parse().expect("valid close shortcut")).keys_first())
