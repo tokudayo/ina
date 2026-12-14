@@ -60,9 +60,12 @@ plutil -lint -s "$app/Contents/Info.plist"
 codesign --force --sign - --identifier dev.ina.Ina "$app"
 codesign --verify --deep --strict "$app"
 
+# Ina beside Applications, large, and nothing else in the window. Finder keeps that layout in
+# .DS_Store, made once by laying out a mounted image in Finder and copying its file here.
 mkdir "$work/dmg"
 ditto "$app" "$work/dmg/Ina.app"
 ln -s /Applications "$work/dmg/Applications"
+cp packaging/dmg.DS_Store "$work/dmg/.DS_Store"
 dmg="$dist/Ina-$version-$arch.dmg"
 hdiutil create -quiet -volname Ina -srcfolder "$work/dmg" -fs HFS+ -format UDZO -ov "$dmg"
 hdiutil verify -quiet "$dmg"
