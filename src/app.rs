@@ -49,6 +49,7 @@ pub enum Msg {
     Lsp { root: PathBuf, generation: u64, event: lsp::Event },
     /// A commit, push or pull; a commit carries its message, to clear it if it wasn't changed meanwhile.
     GitFinished { root: PathBuf, what: &'static str, message: Option<String>, result: Result<(), String> },
+    Discarded { root: PathBuf, rel: String, status: Status, result: Result<(), String> },
     StageFinished { root: PathBuf, stage: bool, result: Result<(), String> },
     Disk(Vec<PathBuf>),
     Note(String),
@@ -183,6 +184,7 @@ pub struct App {
     pub tab: SidebarTab,
     pub hover: Option<Hover>,
     pub note: Option<(String, f64)>,
+    pub discard: Option<(String, Status)>,
     pub switching: Option<crate::switching::Switch>,
     pub update: Option<Update>,
     checking_update: bool,
@@ -303,7 +305,7 @@ impl App {
         App {
             mono: family(&cfg.font_family), cfg, saved: config::load_state(), theme: Rc::new(theme), preview: None, link: None, look: 1, spaces: Vec::new(), active: 0,
             tab: SidebarTab::Files, hover: None, note: None, scale: 2.0, term_focused: None, pane: None, confirm: None, waker: None, send, recv, watcher: None,
-            switching: None, update: None, checking_update: false,
+            discard: None, switching: None, update: None, checking_update: false,
             sparkle: None,
             dirty: None, dirty_paths: Vec::new(), dirty_config: false, loads: LoadQueue::default(), next: 1, clock: 0.0, screen: Vec::new(), generation: 0,
             available, on: BTreeSet::new(), registry: Registry::default(), missing: BTreeMap::new(), shell: ShellCommand::default(), checked: 0, file, keys, settings: None, palette: None, find: None, search: Search::default(), history: History::default(), asked: None, pointer: None, careted: None, take_caret: false, code_focused: false,
@@ -603,6 +605,7 @@ impl App {
     /// Shows a worktree. The others keep their terminals and drop their files' contents.
     pub fn activate(&mut self, i: usize) {
         self.hover = None;
+        self.discard = None;
         self.confirm = None;
         if self.spaces.get(i).map(Workspace::root) != self.saved.active.as_ref() {
             (self.pointer, self.link, self.asked) = (None, None, None);
@@ -711,6 +714,18 @@ impl App {
         let root = w.root().clone();
         w.git_busy = true;
         self.task(move || Msg::GitFinished { result: git::pull(&root), root, what: "Pull", message: None });
+    }
+
+    pub fn confirm_discard(&mut self) {
+        let Some((rel, status)) = self.discard.take() else { return };
+        let Some(w) = self.ws_mut() else { return };
+        if w.git_busy { return self.say("Wait for Git to finish") }
+        if w.docs.iter().any(|d| d.rel == rel && (d.edit.dirty() || d.edit.saving)) {
+            return self.say(format!("Save or close {rel} before discarding changes"));
+        }
+        let root = w.root().clone();
+        w.git_busy = true;
+        self.task(move || Msg::Discarded { result: git::discard(&root, &rel, status), root, rel, status });
     }
 
     /// Stages files or folders, or takes them out of the index.
@@ -1567,6 +1582,22 @@ impl App {
                 }
                 self.say(match result { Ok(()) => format!("{what} complete"), Err(e) => format!("{what} failed: {e}") });
             }
+            Msg::Discarded { root, rel, status, result } => {
+                let Some(i) = self.spaces.iter().position(|w| *w.root() == root) else { return false };
+                self.spaces[i].git_busy = false;
+                if result.is_ok() && status == Status::Untracked {
+                    self.fs_done(&root, Ok(crate::files::Done::Trashed(rel)));
+                    return true;
+                }
+                self.scan(i);
+                match result {
+                    Err(e) => self.say(format!("Could not discard changes: {e}")),
+                    Ok(()) => {
+                        self.say(format!("Restored {rel}"));
+                        if i == self.active { self.load(rel); }
+                    }
+                }
+            }
             Msg::StageFinished { root, stage, result } => {
                 if let Err(e) = result { self.say(format!("Could not {}: {e}", if stage { "stage" } else { "unstage" })); }
                 if let Some(i) = self.spaces.iter().position(|w| *w.root() == root) { self.scan(i); }
@@ -1983,7 +2014,7 @@ impl App {
 
     /// Every key press comes here first; whether it ran something.
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.switching.is_some() { return false }
+        if self.switching.is_some() || self.discard.is_some() { return false }
         self.held = ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo;
         if matches!(ev.key, rune::Key::Modifier { .. }) {
             return false;

@@ -138,6 +138,22 @@ pub fn unstage(dir: &Path, paths: &[String]) -> Result<(), String> {
     write_git(dir, &args)
 }
 
+/// Discard only the worktree side of one file. Recheck the row after confirmation:
+/// a path that has since been staged must never be treated as untracked.
+pub fn discard(dir: &Path, rel: &str, expected: Status) -> Result<(), String> {
+    let status = run(dir, &["--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--", rel])
+        .ok_or("Could not check file status")?;
+    let status = std::str::from_utf8(&status).map_err(|_| "Invalid file name")?;
+    if parse(status).unstaged.get(rel) != Some(&expected) || dir.join(rel).is_dir() {
+        return Err("File status changed. Check Changes and try again.".into());
+    }
+    match expected {
+        Status::Modified | Status::Deleted => write_git(dir, &["--literal-pathspecs", "restore", "--worktree", "--", rel]),
+        Status::Untracked => crate::files::trash(dir, rel).map(|_| ()),
+        _ => Err("Cannot discard this change".into()),
+    }
+}
+
 pub fn local_branches(dir: &Path) -> Result<Vec<String>, String> {
     let bytes = run(dir, &["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"])
         .ok_or("Could not list local branches")?;
@@ -453,6 +469,19 @@ pub mod tests {
 
     pub fn sh(dir: &Path, script: &str) {
         assert!(Command::new("sh").arg("-ec").arg(script).current_dir(dir).status().unwrap().success(), "{script}");
+    }
+
+    #[test]
+    fn discard_restores_only_the_selected_file_from_the_index() {
+        let d = repo("discard");
+        sh(&d, "echo base > 'a*'; echo base > another; git add .; git commit -qm base; echo staged > 'a*'; git add 'a*'; echo edit > 'a*'; echo keep > another");
+        assert!(discard(&d, "a*", Status::Untracked).is_err());
+        discard(&d, "a*", Status::Modified).unwrap();
+        sh(&d, "git show ':a*' | grep -qx staged; grep -qx staged 'a*'; grep -qx keep another; rm 'a*'");
+        discard(&d, "a*", Status::Deleted).unwrap();
+        sh(&d, "grep -qx staged 'a*'; grep -qx keep another");
+        assert_eq!(changes(&d).staged.get("a*"), Some(&Status::Modified));
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

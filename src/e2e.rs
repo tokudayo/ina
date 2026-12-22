@@ -631,14 +631,34 @@ fn the_whole_app() {
     ui.click("tab-files");
     ui.until("Files follows the diff opened in Changes", |a| a.ws().unwrap().files.is_selected("src/new.ts"));
     ui.click("tab-changes");
+    let width = ui.rt.state.saved.sidebar_width;
+    ui.rt.update(|a, _| a.saved.sidebar_width = 160.0);
+    ui.rt.pointer_move(500.0, 300.0);
+    ui.pass(20);
+    let discard = |ui: &Ui| ui.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("discard:src/new.ts")).unwrap();
+    assert!(discard(&ui).opacity < 0.1);
+    let before = ui.rt.find("stage:src/new.ts").unwrap();
+    let (x, y) = ui.rt.find("change:false:src/new.ts").unwrap();
+    ui.rt.pointer_move(x, y);
+    ui.pass(20);
+    assert!(discard(&ui).opacity > 0.9);
+    assert_eq!(ui.rt.find("stage:src/new.ts").unwrap(), before);
     let rect = |key| ui.rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
     let stage = rect("stage:src/new.ts");
     let file = rect("change:false:src/new.ts");
-    assert!((stage[0] - file[0] - file[2] - crate::ui::S).abs() < 1.0, "{stage:?} {file:?}");
+    let undo = discard(&ui).rect;
+    assert!(file[2] > 0.0 && file[0] + file[2] <= undo[0] + 0.5);
+    assert!((stage[0] - undo[0] - undo[2] - crate::ui::S).abs() < 1.0, "{stage:?} {undo:?}");
+    assert!(stage[0] + stage[2] <= 160.0);
     assert!((stage[1] + stage[3] / 2.0 - file[1] - file[3] / 2.0).abs() < 1.0);
     let viewport = rect("code:src/new.ts");
     let added = rect("working-line-0");
     assert!((added[2] - viewport[2]).abs() < 1.0, "added row {added:?}, viewport {viewport:?}");
+    ui.click("discard:src/new.ts");
+    ui.click("discard-cancel");
+    assert!(d.join("src/new.ts").exists());
+    ui.rt.update(|a, _| a.saved.sidebar_width = width);
+    ui.pass(20);
     ui.click("stage:src/new.ts");
     ui.until("the file is staged", |a| a.ws().unwrap().changes.staged.contains_key("src/new.ts"));
     // It moves to its own section, from where it can be taken back.
@@ -646,7 +666,14 @@ fn the_whole_app() {
     ui.click("unstage:src/new.ts");
     ui.until("the file is unstaged", |a| !a.ws().unwrap().changes.staged.contains_key("src/new.ts"));
     assert!(ui.rt.find("staged-heading").is_none());
-    sh(&d, "git checkout -q notes.md; rm src/new.ts");
+    let (x, y) = ui.rt.find("change:false:notes.md").unwrap();
+    ui.rt.pointer_move(x, y);
+    ui.pass(20);
+    ui.click("discard:notes.md");
+    ui.click("discard-confirm");
+    ui.until("discarded notes", |a| !a.ws().unwrap().changes.unstaged.contains_key("notes.md"));
+    assert_eq!(std::fs::read_to_string(d.join("notes.md")).unwrap(), "one\nobsolete\n");
+    sh(&d, "rm src/new.ts");
     ui.until("no changes", |a| a.ws().unwrap().changes.files.is_empty());
 
     // A removed file still receives a hover-exit callback as its tab closes.

@@ -8,6 +8,7 @@ use rune_kit::{Markdown, ScrollBar, Tree, TreeItem};
 use crate::app::{App, EditorTab, SidebarTab};
 use crate::doc::{self, Doc, MAX_COLUMNS, Mark};
 use crate::file_icons::file_icon;
+use crate::git::Status;
 use crate::lsp;
 use crate::review::{Against, Kind, Review};
 use crate::settings;
@@ -31,6 +32,7 @@ icons! {
     CHEVRON r#"<path d="M6 3.5l4.5 4.5L6 12.5" fill="none" stroke="currentColor" stroke-width="1.5"/>"#
     CHEVRON_DOWN r#"<path d="M3.5 6l4.5 4.5L12.5 6" fill="none" stroke="currentColor" stroke-width="1.5"/>"#
     TERM r#"<path d="M3 4.5l3.5 3.5L3 11.5M8 12h5" fill="none" stroke="currentColor" stroke-width="1.3"/>"#
+    DISCARD r#"<path d="M6 2.75 2.5 6.25 6 9.75M3 6.25h6.25a3.5 3.5 0 0 1 0 7H6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#
     PLUS r#"<path d="M8 3.5v9M3.5 8h9" fill="none" stroke="currentColor" stroke-width="1.2"/>"#
     MINUS r#"<path d="M3.5 8h9" fill="none" stroke="currentColor" stroke-width="1.2"/>"#
     SPLIT r#"<rect x="2.5" y="3.5" width="11" height="9" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M8 3.5v9" fill="none" stroke="currentColor" stroke-width="1.2"/>"#
@@ -76,6 +78,19 @@ pub fn view(a: &App, cx: &mut Cx<App>) -> El {
         crate::updates::dialog(th, update, &mut layers);
     }
     if let Some(request) = &a.switching { crate::switching::dialog(th, request, &mut layers); }
+    if let Some((rel, status)) = &a.discard {
+        let (title, message, action) = match status {
+            Status::Untracked => ("Move file to Trash?", format!("“{rel}” is untracked. You can recover it from the Trash."), "Move to Trash"),
+            Status::Deleted => ("Restore deleted file?", format!("Restore “{rel}” from the Git index, including any staged changes."), "Restore"),
+            _ => ("Discard unstaged changes?", format!("Unstaged edits to “{rel}” will be permanently lost. Staged changes will be kept."), "Discard"),
+        };
+        rune_kit::Dialog::new("discard-dialog", title).open(true).width(440.0).fit()
+            .description(message).on_close(|a: &mut App| a.discard = None)
+            .child(row().justify_end().gap(ui::M).px(ui::XL).pb(ui::XL)
+                .child(ui::action(th, "discard-cancel", "Cancel", |a, _| a.discard = None).focusable(true))
+                .child(ui::action(th, "discard-confirm", action, |a, _| a.confirm_discard()).focusable(true)))
+            .build(&th.kit, &mut layers);
+    }
     rune_kit::root(root, layers)
         .on_drop_files(|a: &mut App, paths, _: &mut Tx| a.dropped(paths)).on_key_preview(|a: &mut App, ev, tx: &mut Tx| a.key(ev, tx))
 }
@@ -467,9 +482,23 @@ fn change(a: &App, t: &Theme, w: &Workspace, staged: bool, i: usize) -> El {
         .on_secondary_press(move |a: &mut App, at, tx: &mut Tx| a.path_menu(&menu, at, tx))
         .child(icon(file_icon(name, t.kit.dark), ui::ICON).color(t.kit.c.icon_muted))
         .child(text(name).font(t.kit.ty.ui_compact).color(c).truncate())
-        .child(text(dir).font(t.kit.ty.small).color(t.kit.c.text_faint).grow(1.0).min_w(0.0).truncate())
-        .child(text(s.letter()).font(t.kit.ty.small_medium).color(c));
-    row().w_full().px(ui::M).center_y().gap(ui::S).child(e.grow(1.0).min_w(0.0)).child(move_button(t, staged, path))
+        .child(text(dir).font(t.kit.ty.small).color(t.kit.c.text_faint).grow(1.0).min_w(0.0).truncate());
+    // Trade the status letter for the action in the same space. Stage never moves.
+    let letter = text(s.letter()).font(t.kit.ty.small_medium).color(c);
+    let slot = row().size(ui::CONTROL, ui::ROW).center();
+    let slot = if !staged && matches!(s, Status::Modified | Status::Deleted | Status::Untracked) {
+        let rel = path.clone();
+        let label = match s {
+            Status::Untracked => "Move untracked file to Trash…",
+            Status::Deleted => "Restore deleted file…",
+            _ => "Discard unstaged changes…",
+        };
+        slot.child(letter.group_opacity(1.0, 0.0).inert())
+            .child(button(t, format!("discard:{path}"), &DISCARD, label, move |a, _| a.discard = Some((rel.clone(), s)))
+                .absolute(0.0, 0.0).size(ui::CONTROL, ui::ROW).focusable(true).group_opacity(0.0, 1.0))
+    } else { slot.child(letter) };
+    row().w_full().px(ui::M).center_y().hover_group()
+        .child(e.pr(0.0).grow(1.0).min_w(0.0)).child(slot).child(el().w(ui::S)).child(move_button(t, staged, path))
 }
 
 /// Over the commits, set apart from the changes; pressing it shows or hides them.
