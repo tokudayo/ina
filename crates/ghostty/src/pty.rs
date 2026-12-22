@@ -82,6 +82,7 @@ pub enum SessionStatus {
 }
 
 pub(crate) enum WorkerCmd {
+    Run(crate::local::Program, String, Inbox, Sender<Result<(), String>>),
     WriteRaw(Vec<u8>),
     Key(KeyInput),
     Mouse(MouseInput),
@@ -176,6 +177,25 @@ impl SessionPersistHandle {
     }
 }
 
+/// Runs one program at a time on a terminal with persistent scrollback.
+/// Wait on a background thread. Closing the terminal hangs up its current PTY.
+#[derive(Clone)]
+pub struct Runner(Inbox);
+
+impl Runner {
+    pub fn run(&self, program: crate::local::Program, label: String) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel();
+        self.0.send(WorkerCmd::Run(program, label, self.0.clone(), tx));
+        rx.recv().unwrap_or_else(|_| Err("Terminal closed".into()))
+    }
+}
+
+struct Job {
+    _pty: crate::local::Pty,
+    reply: Sender<Result<(), String>>,
+    tail: Vec<u8>,
+}
+
 pub struct TerminalSession {
     shared: Arc<SharedState>,
     inbox: Inbox,
@@ -184,12 +204,23 @@ pub struct TerminalSession {
 impl TerminalSession {
     /// Runs `program` in a local pseudo-terminal (Ina's addition, `local.rs`).
     pub fn spawn_local(config: TerminalConfig, program: &crate::local::Program, waker: Waker) -> Result<(Self, crate::local::Pty), String> {
+        let (session, pty) = Self::start(config, Some(program), waker)?;
+        Ok((session, pty.unwrap()))
+    }
+
+    pub fn managed(config: TerminalConfig, waker: Waker) -> Result<(Self, Runner), String> {
+        let (session, _) = Self::start(config, None, waker)?;
+        let runner = Runner(session.inbox.clone());
+        Ok((session, runner))
+    }
+
+    fn start(config: TerminalConfig, program: Option<&crate::local::Program>, waker: Waker) -> Result<(Self, Option<crate::local::Pty>), String> {
         let (tx, rx) = mpsc::channel();
         let inbox = Inbox::channel(tx);
         let (snap, revealed, cursor) = bootstrap_initial(&config, None)?;
         let shared = Arc::new(SharedState::new(snap, SessionStatus::Connected, cursor, revealed));
-        let pty = crate::local::spawn(program, (config.cols, config.rows), inbox.clone())?;
-        let (worker_shared, link) = (shared.clone(), pty.link());
+        let pty = program.map(|p| crate::local::spawn(p, (config.cols, config.rows), inbox.clone())).transpose()?;
+        let (worker_shared, link) = (shared.clone(), pty.as_ref().map(crate::local::Pty::link));
         std::thread::Builder::new()
             .name("terminal".into())
             .spawn(move || run_stream_worker(config, None, rx, worker_shared, link, waker))
@@ -523,6 +554,7 @@ pub(crate) fn apply_worker_cmd(
     dirty: &mut bool,
 ) -> bool {
     match cmd {
+        WorkerCmd::Run(..) => unreachable!(),
         WorkerCmd::WriteRaw(data) => out_bytes.extend_from_slice(&data),
         WorkerCmd::Key(key) => out_bytes.extend_from_slice(&core.encode_key(&key)),
         WorkerCmd::Mouse(mouse) => out_bytes.extend_from_slice(&core.encode_mouse(mouse)),
@@ -602,9 +634,11 @@ fn run_stream_worker(
     restore: Option<RestoreState>,
     rx: Receiver<WorkerCmd>,
     shared: Arc<SharedState>,
-    link: crate::local::Link,
+    mut link: Option<crate::local::Link>,
     waker: Waker,
 ) {
+    let mut size = (config.cols, config.rows);
+    let mut job: Option<Job> = None;
     let Ok(core) = build_core(&config, restore.as_ref()) else {
         return;
     };
@@ -637,10 +671,49 @@ fn run_stream_worker(
             }
             match cmd {
                 WorkerCmd::Show(reply) => show = Some(reply),
+                WorkerCmd::Run(program, label, inbox, reply) => {
+                    if link.is_some() {
+                        reply.send(Err("Terminal busy".into())).ok();
+                        continue;
+                    }
+                    // Never send input typed while idle into the next program.
+                    out_bytes.clear();
+                    screen.feed(format!("\r\n❯ {label}\r\n").as_bytes(), &shared, &waker);
+                    dirty = true;
+                    match crate::local::spawn(&program, resized.unwrap_or(size), inbox) {
+                        Ok(pty) => {
+                            link = Some(pty.link());
+                            job = Some(Job { _pty: pty, reply, tail: Vec::new() });
+                        }
+                        Err(e) => {
+                            screen.feed(format!("{e}\r\n").as_bytes(), &shared, &waker);
+                            reply.send(Err(e)).ok();
+                        }
+                    }
+                }
+                WorkerCmd::Exit(code) if job.is_some() => {
+                    let job = job.take().unwrap();
+                    link = None;
+                    out_bytes.clear();
+                    let result = if code == Some(0) {
+                        screen.feed(b"\r\n[done]\r\n", &shared, &waker);
+                        Ok(())
+                    } else {
+                        let why = code.map_or_else(|| "unknown exit status".into(), |n| format!("exit {n}"));
+                        screen.feed(format!("\r\n[{why}]\r\n").as_bytes(), &shared, &waker);
+                        Err(format!("{why}: {}", String::from_utf8_lossy(&job.tail).trim()))
+                    };
+                    dirty = true;
+                    job.reply.send(result).ok();
+                }
                 WorkerCmd::Output(chunk) => {
+                    if let Some(j) = &mut job {
+                        j.tail.extend_from_slice(&chunk);
+                        j.tail.drain(..j.tail.len().saturating_sub(8192));
+                    }
                     shared.cursor.fetch_add(chunk.len() as i64, Ordering::AcqRel);
                     screen.feed(&chunk, &shared, &waker);
-                    link.consumed(chunk.len());
+                    if let Some(l) = &link { l.consumed(chunk.len()); }
                     out_bytes.extend_from_slice(&screen.core.take_pty_writes());
                     dirty = true;
                 }
@@ -661,10 +734,11 @@ fn run_stream_worker(
         }
 
         if let Some(sz) = resized {
-            link.resize(sz);
+            size = sz;
+            if let Some(l) = &link { l.resize(sz); }
         }
-        if !out_bytes.is_empty() {
-            link.write(out_bytes);
+        if let Some(l) = &link && !out_bytes.is_empty() {
+            l.write(out_bytes);
         }
         if dirty {
             screen.changed(&shared, &waker);

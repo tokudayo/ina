@@ -30,7 +30,7 @@ pub use grapheme::Grapheme;
 pub use marks::CommandMark;
 pub use pty::{
     MAX_PERSIST_SCROLLBACK, PersistedTerminal, RestoreState, SessionPersistHandle, SessionStatus,
-    TerminalConfig, TerminalSession,
+    Runner, TerminalConfig, TerminalSession,
 };
 pub use theme::{Rgb, TerminalTheme};
 pub use types::{

@@ -178,6 +178,8 @@ pub(crate) fn spawn(program: &Program, (cols, rows): (u16, u16), inbox: Inbox) -
         }
     }).map_err(|e| e.to_string())?;
 
+    // Report exit after the last output. A grandchild may keep the slave open.
+    let (drained, drain) = mpsc::channel();
     let (input, read_flow, read_inbox) = (master.clone(), flow.clone(), inbox.clone());
     std::thread::Builder::new().name("pty-read".into()).spawn(move || {
         let mut buf = vec![0u8; 64 * 1024];
@@ -199,6 +201,7 @@ pub(crate) fn spawn(program: &Program, (cols, rows): (u16, u16), inbox: Inbox) -
                 }
             }
         }
+        drained.send(()).ok();
     }).map_err(|e| e.to_string())?;
 
     let wait_reaped = reaped.clone();
@@ -215,6 +218,7 @@ pub(crate) fn spawn(program: &Program, (cols, rows): (u16, u16), inbox: Inbox) -
         *done = true;
         drop(done);
         let code = status.ok().map(|s| s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)) as u32);
+        drain.recv_timeout(std::time::Duration::from_millis(500)).ok();
         inbox.send(WorkerCmd::Exit(code));
     }).map_err(|e| e.to_string())?;
 

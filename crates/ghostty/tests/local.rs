@@ -68,3 +68,24 @@ fn closing_ends_the_shell_and_its_job() {
     drop(p);
     until("both gone", || !alive(pid) && !alive(job));
 }
+
+#[test]
+fn managed_jobs_share_scrollback_but_never_share_input() {
+    let (s, runner) = TerminalSession::managed(TerminalConfig::default(), Arc::new(|| {})).unwrap();
+    let program = |script: &str| Program {
+        shell: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: "/tmp".into(), env: vec![],
+    };
+    s.write_bytes("idle input\r");
+    let job = runner.clone();
+    let prompt = program("stty -echo; echo waiting; read reply; test \"$reply\" = answer || exit 3; echo accepted");
+    let first = std::thread::spawn(move || job.run(prompt, "hook".into()));
+    until("interactive hook", || s.snapshot().viewport_text().contains("waiting"));
+    assert_eq!(runner.run(program("echo overlap"), "other".into()).unwrap_err(), "Terminal busy");
+    s.write_bytes("answer\r");
+    first.join().unwrap().unwrap();
+    let err = runner.run(program("echo '[done]'; echo refused; exit 7"), "second".into()).unwrap_err();
+    assert!(err.contains("exit 7") && err.contains("refused"));
+    until("exit status", || s.snapshot().viewport_text().contains("[exit 7]"));
+    let log = s.snapshot().viewport_text();
+    assert!(log.contains("accepted") && !log.contains("answer") && !log.contains("overlap"), "{log}");
+}
