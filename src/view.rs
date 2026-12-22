@@ -1205,15 +1205,19 @@ fn over(spans: Vec<Span>, from: usize, to: usize, f: impl Fn(&mut Span)) -> Vec<
 fn panel(a: &App, th: &Theme) -> El {
     let Some(w) = a.ws() else { return el() };
     let group = a.term().map(|t| t.group);
+    let mut pinned = None;
     let mut strip = row().h_full();
     for (i, t) in w.terms.iter().enumerate() {
         let (on, id) = (i == w.term, t.id);
         let shown = Some(t.group) == group;
-        strip = strip.child(tab(th, Tab { key: format!("term:{id}"), label: &t.title, icon: Some((&TERM, if on { th.accent } else { th.kit.c.icon_faint })), on: shown, italic: false,
+        let glyph = if t.runner.is_some() { &BRANCH } else { &TERM };
+        let item = tab(th, Tab { key: format!("term:{id}"), label: &t.title, icon: Some((glyph, if on { th.accent } else { th.kit.c.icon_faint })), on: shown, italic: false,
             color: if shown { th.fg } else { th.tab_fg }, dot: if t.bell { Some(th.warning) } else { t.busy().then_some(th.added) } },
-            move |a, tx| a.select_terminal(i, tx), move |a, tx| a.close_terminal(id, tx)));
+            move |a, tx| a.select_terminal(i, tx), move |a, tx| a.close_terminal(id, tx));
+        if t.runner.is_some() { pinned = Some(item); } else { strip = strip.child(item); }
     }
     let bar = row().w_full().h(32.0).fill(th.tab).center_y().border_sides([0.0, 0.0, 1.0, 0.0], th.border)
+        .children(pinned)
         .child(row().min_w(0.0).h_full().child(row().key("term-tabs").h_full().scroll_x().child(strip)))
         .child(row().px(ui::S).child(button(th, "new-terminal".into(), &PLUS, &a.keys.hint("New terminal", Action::NewTerminal), |a, tx| {
             a.new_terminal();
@@ -1328,6 +1332,12 @@ fn status(a: &App, th: &Theme) -> El {
             .on_press(|a: &mut App, tx: &mut Tx| a.open_switcher(tx))
             .child(icon(&BRANCH, ui::ICON_SMALL).color(th.status_fg))
             .child(text(branch).font(f).color(th.status_fg).max_w(220.0).truncate()));
+        if w.terms.first().is_some_and(|t| t.running) {
+            bar = bar.child(row().key("show-git-terminal").role("button").label("Show Ina terminal").help("Show the running Git command")
+                .h(22.0).px(ui::S).gap(ui::S).center_y().radius(ui::ROUND).hover_fill(th.hover).cursor(Cursor::Pointer)
+                .on_press(|a: &mut App, tx: &mut Tx| a.show_git_terminal(tx))
+                .child(icon(&TERM, ui::ICON_SMALL).color(th.status_fg)).child(say("Git running…".into(), th.status_fg)));
+        }
         let (ahead, behind) = w.changes.ahead_behind;
         if !w.changes.branch.is_empty() && w.changes.branch != "(detached)" {
             let sync = |key: &'static str, label: String, what: &'static str, f: fn(&mut App)| row().key(key).role("button").label(what).help(what)

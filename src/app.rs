@@ -690,30 +690,93 @@ impl App {
         false
     }
 
+    /// The first tab belongs to Ina once this worktree has run a Git command.
+    /// Preserve the selected personal shell when starting a quiet operation.
+    pub fn git_terminal(&mut self, important: bool) -> Option<ghostty::Runner> {
+        let w = self.ws()?;
+        if w.git_busy {
+            self.say("Wait for Git to finish");
+            return None;
+        }
+        if !w.terms.first().is_some_and(|t| t.runner.is_some()) {
+            self.next += 1;
+            let t = match Terminal::managed(self.next, &self.theme.term, self.cfg.terminal_scrollback, self.waker.clone()?) {
+                Ok(t) => t,
+                Err(e) => { self.say(format!("Ina terminal: {e}")); return None }
+            };
+            let w = self.ws_mut()?;
+            if !w.terms.is_empty() { w.term += 1; }
+            w.terms.insert(0, t);
+        }
+        // Even a staging filter can prompt, so reveal slow operations too.
+        let reveal = if important { 0.0 } else { self.clock + 1.5 };
+        let w = self.ws_mut()?;
+        w.git_busy = true;
+        let t = &mut w.terms[0];
+        t.running = true;
+        t.reveal_at = Some(reveal);
+        t.session.scroll(ghostty::ScrollOp::Bottom);
+        t.runner.clone()
+    }
+
+    pub fn git_finished(&mut self, i: usize, failed: bool) {
+        let w = &mut self.spaces[i];
+        w.git_busy = false;
+        if let Some(t) = w.terms.first_mut().filter(|t| t.runner.is_some()) {
+            t.running = false;
+            if failed {
+                t.reveal_at = Some(0.0);
+                t.bell = true;
+            } else if t.reveal_at != Some(0.0) {
+                t.reveal_at = None;
+            }
+        }
+    }
+
+    fn reveal_git_terminal(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let Some(t) = self.ws_mut().and_then(|w| w.terms.first_mut()) else { return false };
+        let Some(at) = t.reveal_at else { return false };
+        if at > clock {
+            tx.wake_after(Duration::from_secs_f64(at - clock));
+            return false;
+        }
+        self.show_git_terminal(tx);
+        true
+    }
+
+    pub fn show_git_terminal(&mut self, tx: &mut Tx) {
+        let Some(w) = self.ws_mut() else { return };
+        let Some(t) = w.terms.first_mut().filter(|t| t.runner.is_some()) else { return };
+        t.reveal_at = None;
+        w.term = 0;
+        self.saved.panel = true;
+        self.focus_term_when_shown(tx);
+    }
+
     pub fn commit_staged(&mut self) {
         let Some(w) = self.ws_mut() else { return };
         if w.git_busy { return }
         if w.commit_message.text.trim().is_empty() { return self.say("Enter a commit message"); }
         if w.changes.staged.is_empty() { return self.say("Stage changes before committing"); }
         let (root, message) = (w.root().clone(), w.commit_message.text.clone());
-        w.git_busy = true;
-        self.task(move || Msg::GitFinished { result: git::commit(&root, &message), root, what: "Commit", message: Some(message) });
+        let Some(runner) = self.git_terminal(true) else { return };
+        self.task(move || Msg::GitFinished { result: git::commit(&runner, &root, &message), root, what: "Commit", message: Some(message) });
     }
 
     pub fn push_branch(&mut self) {
         let Some(w) = self.ws_mut() else { return };
         if w.git_busy || w.changes.branch.is_empty() || w.changes.branch == "(detached)" { return }
         let (root, branch, upstream) = (w.root().clone(), w.changes.branch.clone(), w.changes.upstream.clone());
-        w.git_busy = true;
-        self.task(move || Msg::GitFinished { result: git::push(&root, &branch, upstream.as_deref()), root, what: "Push", message: None });
+        let Some(runner) = self.git_terminal(true) else { return };
+        self.task(move || Msg::GitFinished { result: git::push(&runner, &root, &branch, upstream.as_deref()), root, what: "Push", message: None });
     }
 
     pub fn pull_branch(&mut self) {
         let Some(w) = self.ws_mut() else { return };
         if w.git_busy || w.changes.upstream.is_none() { return }
         let root = w.root().clone();
-        w.git_busy = true;
-        self.task(move || Msg::GitFinished { result: git::pull(&root), root, what: "Pull", message: None });
+        let Some(runner) = self.git_terminal(true) else { return };
+        self.task(move || Msg::GitFinished { result: git::pull(&runner, &root), root, what: "Pull", message: None });
     }
 
     pub fn confirm_discard(&mut self) {
@@ -724,16 +787,22 @@ impl App {
             return self.say(format!("Save or close {rel} before discarding changes"));
         }
         let root = w.root().clone();
-        w.git_busy = true;
-        self.task(move || Msg::Discarded { result: git::discard(&root, &rel, status), root, rel, status });
+        if status == Status::Untracked {
+            w.git_busy = true;
+            self.task(move || Msg::Discarded { result: git::trash_untracked(&root, &rel), root, rel, status });
+            return;
+        }
+        let Some(runner) = self.git_terminal(false) else { return };
+        self.task(move || Msg::Discarded { result: git::discard(&runner, &root, &rel, status), root, rel, status });
     }
 
     /// Stages files or folders, or takes them out of the index.
-    pub fn stage(&self, paths: Vec<String>, stage: bool) {
+    pub fn stage(&mut self, paths: Vec<String>, stage: bool) {
         let Some(w) = self.ws() else { return };
         if paths.is_empty() { return }
         let root = w.root().clone();
-        self.task(move || Msg::StageFinished { result: if stage { git::stage(&root, &paths) } else { git::unstage(&root, &paths) }, root, stage });
+        let Some(runner) = self.git_terminal(false) else { return };
+        self.task(move || Msg::StageFinished { result: if stage { git::stage(&runner, &root, &paths) } else { git::unstage(&runner, &root, &paths) }, root, stage });
     }
 
     pub fn scan(&mut self, i: usize) { self.scan_for(i, Need::ALL) }
@@ -1102,7 +1171,7 @@ impl App {
         let Some(w) = self.ws_mut() else { return };
         match Terminal::open(id, &w.tree.path, &theme.term, lines, waker) {
             Ok(mut t) => {
-                let group = w.terms.get(w.term).filter(|_| beside).map(|c| c.group);
+                let group = w.terms.get(w.term).filter(|t| beside && t.runner.is_none()).map(|c| c.group);
                 let at = match group {
                     Some(g) => {
                         t.group = g;
@@ -1119,6 +1188,9 @@ impl App {
     }
 
     pub fn close_terminal(&mut self, id: u64, tx: &mut Tx) {
+        if self.term_by(id).is_some_and(|t| t.running) {
+            return self.say("Git is running. Use Ctrl+C to interrupt it before closing");
+        }
         let busy = self.spaces.iter().flat_map(|w| &w.terms).any(|t| t.id == id && t.busy());
         if busy && !self.confirmed(id, tx) {
             return self.say("A program is running here. Close again to stop it");
@@ -1538,6 +1610,7 @@ impl App {
         self.give_caret(tx);
         self.poll_edit(clock, tx);
 
+        changed |= self.reveal_git_terminal(clock, tx);
         let mut ended = Vec::new();
         let seen: Vec<u64> = if self.saved.panel { self.shown_terms().iter().map(|t| t.id).collect() } else { vec![] };
         for w in &mut self.spaces {
@@ -1573,22 +1646,23 @@ impl App {
             Msg::LocalBranches { root, result } => return self.receive_branches(root, result),
             Msg::GitFinished { root, what, message, result } => {
                 if let Some(i) = self.spaces.iter().position(|w| *w.root() == root) {
+                    self.git_finished(i, result.is_err());
                     let w = &mut self.spaces[i];
-                    w.git_busy = false;
                     if result.is_ok() && message.as_ref() == Some(&w.commit_message.text) {
                         w.commit_message = rune::TextEdit::new("");
                     }
                     self.scan(i);
                 }
-                self.say(match result { Ok(()) => format!("{what} complete"), Err(e) => format!("{what} failed: {e}") });
+                self.say(match result { Ok(()) => format!("{what} complete"), Err(_) => format!("{what} failed. See Ina terminal") });
             }
             Msg::Discarded { root, rel, status, result } => {
                 let Some(i) = self.spaces.iter().position(|w| *w.root() == root) else { return false };
-                self.spaces[i].git_busy = false;
-                if result.is_ok() && status == Status::Untracked {
-                    self.fs_done(&root, Ok(crate::files::Done::Trashed(rel)));
+                if status == Status::Untracked {
+                    self.spaces[i].git_busy = false;
+                    self.fs_done(&root, result.map(|_| crate::files::Done::Trashed(rel)));
                     return true;
                 }
+                self.git_finished(i, result.is_err());
                 self.scan(i);
                 match result {
                     Err(e) => self.say(format!("Could not discard changes: {e}")),
@@ -1599,8 +1673,11 @@ impl App {
                 }
             }
             Msg::StageFinished { root, stage, result } => {
-                if let Err(e) = result { self.say(format!("Could not {}: {e}", if stage { "stage" } else { "unstage" })); }
-                if let Some(i) = self.spaces.iter().position(|w| *w.root() == root) { self.scan(i); }
+                if let Some(i) = self.spaces.iter().position(|w| *w.root() == root) {
+                    self.git_finished(i, result.is_err());
+                    self.scan(i);
+                }
+                if result.is_err() { self.say(if stage { "Stage failed. See Ina terminal" } else { "Unstage failed. See Ina terminal" }); }
             }
             Msg::Note(s) => self.say(s),
             Msg::UpdateChecked(update) => {
@@ -2014,7 +2091,7 @@ impl App {
 
     /// Every key press comes here first; whether it ran something.
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.switching.is_some() || self.discard.is_some() { return false }
+        if self.switching.as_ref().is_some_and(|s| !s.running()) || self.discard.is_some() { return false }
         self.held = ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo;
         if matches!(ev.key, rune::Key::Modifier { .. }) {
             return false;

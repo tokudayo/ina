@@ -13,6 +13,10 @@ pub struct Switch {
     step: Step,
 }
 
+impl Switch {
+    pub fn running(&self) -> bool { matches!(self.step, Step::Running) }
+}
+
 enum Step {
     Ask,
     Blocked,
@@ -45,10 +49,10 @@ impl App {
             }
             request.step = Step::Saving { stash, path };
         } else {
-            w.git_busy = true;
+            let Some(runner) = self.git_terminal(true) else { return };
             request.step = Step::Running;
             let (root, branch) = (request.root.clone(), request.branch.clone());
-            self.task(move || Msg::Switched(git::switch(&root, &branch, stash)));
+            self.task(move || Msg::Switched(git::switch(&runner, &root, &branch, stash)));
         }
         self.switching = Some(request);
     }
@@ -70,7 +74,7 @@ impl App {
     pub fn switched(&mut self, result: git::SwitchResult) {
         let Some(mut request) = self.switching.take() else { return };
         let Some(i) = self.spaces.iter().position(|w| *w.root() == request.root) else { return };
-        self.spaces[i].git_busy = false;
+        self.git_finished(i, matches!(result, git::SwitchResult::Failed(_)));
         self.scan(i);
         if i == self.active {
             let files: Vec<_> = self.spaces[i].docs.iter().filter(|d| d.content.is_some() && !d.edit.dirty())
@@ -94,6 +98,7 @@ impl App {
 }
 
 pub fn dialog(th: &Theme, request: &Switch, layers: &mut Vec<El>) {
+    if request.running() { return }
     let (title, message) = match request.step {
         Step::Ask => (format!("Switch to {}?", request.branch),
             "Save all edited tabs in this worktree and carry changes over, or save and stash staged, unstaged and untracked files. Stashed changes stay in Git."),

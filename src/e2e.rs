@@ -295,6 +295,7 @@ fn the_whole_app() {
     ui.click("switch-save");
     ui.until("both tabs saved", |a| a.switching.is_none() && a.ws().unwrap().changes.branch == "feature/status-picker");
     sh(&d, "grep -q '^x' notes.md; grep -q '^x' tsconfig.json");
+    ui.click("code:tsconfig.json");
     ui.key(Key::Text("y".into()), Mods::default());
     assert!(ui.rt.state.doc().unwrap().edit.dirty());
     ui.rt.update(|a, _| a.switch_branch("main".into()));
@@ -304,6 +305,25 @@ fn the_whole_app() {
     sh(&d, r#"git show stash:tsconfig.json | grep -q y; git diff --quiet; printf 'one\ntwo\n' > notes.md"#);
     ui.rt.update(|a, _| { a.close_doc(1); a.close_doc(0); });
     sh(&d, "grep -q two notes.md; git branch -d feature/status-picker");
+
+    // The managed tab stays first across commands and leaves the original shell alone.
+    ui.shows("git switch --no-guess -- main");
+    let managed = ui.rt.state.term().unwrap().id;
+    assert_eq!(ui.rt.state.ws().unwrap().terms[0].id, managed);
+    assert_eq!(ui.rt.state.ws().unwrap().terms.len(), 2);
+    ui.cmd('2');
+    ui.until("other worktree shell", |a| a.active == 1 && a.term().is_some());
+    let personal = ui.rt.state.term().unwrap().id;
+    sh(&other, "echo other > other-only");
+    ui.rt.update(|a, _| a.stage(vec!["other-only".into()], true));
+    assert_eq!(ui.rt.state.term().unwrap().id, personal);
+    assert_ne!(ui.rt.state.ws().unwrap().terms[0].id, managed);
+    ui.cmd('1');
+    ui.until("background stage", |a| a.active == 0 && !a.spaces[1].git_busy);
+    sh(&other, "git show :other-only | grep -qx other; git reset -q -- other-only; rm other-only");
+    assert_eq!(ui.rt.state.term().unwrap().id, managed);
+    ui.rt.update(move |a, tx| a.close_terminal(managed, tx));
+    ui.frame();
 
     // Clicking the terminal types in it; it runs in its worktree.
     ui.click_term();
@@ -661,11 +681,15 @@ fn the_whole_app() {
     ui.pass(20);
     ui.click("stage:src/new.ts");
     ui.until("the file is staged", |a| a.ws().unwrap().changes.staged.contains_key("src/new.ts"));
+    assert!(!ui.rt.state.saved.panel, "quick stage keeps the panel hidden");
+    assert!(ui.rt.state.ws().unwrap().terms[0].runner.is_some());
     // It moves to its own section, from where it can be taken back.
     assert!(ui.rt.find("stage:src/new.ts").is_none() && ui.rt.find("staged-heading").is_some());
     ui.click("unstage:src/new.ts");
     ui.until("the file is unstaged", |a| !a.ws().unwrap().changes.staged.contains_key("src/new.ts"));
     assert!(ui.rt.find("staged-heading").is_none());
+    assert!(!ui.rt.state.saved.panel, "quick unstage keeps the panel hidden");
+    ui.shows("git --literal-pathspecs reset");
     let (x, y) = ui.rt.find("change:false:notes.md").unwrap();
     ui.rt.pointer_move(x, y);
     ui.pass(20);
@@ -675,6 +699,13 @@ fn the_whole_app() {
     assert_eq!(std::fs::read_to_string(d.join("notes.md")).unwrap(), "one\nobsolete\n");
     sh(&d, "rm src/new.ts");
     ui.until("no changes", |a| a.ws().unwrap().changes.files.is_empty());
+
+    assert!(!ui.rt.state.saved.panel);
+    ui.rt.update(|a, _| a.stage(vec!["no-such-file".into()], true));
+    ui.until("failed stage reveals the terminal", |a| a.saved.panel && !a.ws().unwrap().git_busy);
+    ui.shows("no-such-file");
+    ui.rt.update(|a, tx| a.close_terminal(a.ws().unwrap().terms[0].id, tx));
+    ui.frame();
 
     // A removed file still receives a hover-exit callback as its tab closes.
     sh(&d, "rm notes.md");
@@ -1455,7 +1486,25 @@ fn the_whole_app() {
     ui.click("commit-message");
     ui.rt.paste("Commit from Ina");
     ui.frame();
+    // A hook can ask on the controlling TTY. Cancelling leaves the message intact.
+    sh(&root, r#"mkdir -p .git/hooks
+cat > .git/hooks/pre-commit <<'HOOK'
+#!/bin/sh
+test -c "$GPG_TTY" || { echo "Missing signing TTY"; exit 2; }
+echo 'Confirm from terminal'
+read answer </dev/tty && test "$answer" = yes
+HOOK
+chmod +x .git/hooks/pre-commit"#);
     ui.click("commit-staged");
+    ui.shows("Confirm from terminal");
+    assert!(ui.rt.state.term().unwrap().running);
+    assert!(ui.rt.find("show-git-terminal").is_some());
+    ui.key(Key::Text("c".into()), Mods { ctrl: true, ..Mods::default() });
+    ui.until("cancelled hook", |a| !a.ws().unwrap().git_busy);
+    assert_eq!(ui.rt.state.ws().unwrap().commit_message.text, "Commit from Ina");
+    ui.click("commit-staged");
+    ui.until("second hook", |a| a.term().unwrap().session.snapshot().viewport_text().matches("Confirm from terminal").count() == 2);
+    ui.run("yes");
     ui.until("the staged commit", |a| a.ws().unwrap().commits.first().is_some_and(|c| c.subject == "Commit from Ina"));
     assert!(ui.rt.state.ws().unwrap().commit_message.text.is_empty());
     sh(&root, r#"test "$(git show HEAD:commit-me)" = staged; test -n "$(git diff -- commit-me)""#);

@@ -123,33 +123,42 @@ pub fn worktrees(dir: &Path) -> Vec<Worktree> {
 }
 
 /// Stages files or folders, removals included.
-pub fn stage(dir: &Path, paths: &[String]) -> Result<(), String> {
+pub fn stage(runner: &ghostty::Runner, dir: &Path, paths: &[String]) -> Result<(), String> {
     let mut args = vec!["--literal-pathspecs", "add", "-A", "--"];
     args.extend(paths.iter().map(String::as_str));
-    write_git(dir, &args)
+    write_git(runner, dir, &args)
 }
 
 /// Takes files or folders out of the index, leaving the worktree as it is.
-pub fn unstage(dir: &Path, paths: &[String]) -> Result<(), String> {
+pub fn unstage(runner: &ghostty::Runner, dir: &Path, paths: &[String]) -> Result<(), String> {
     // Before the first commit there is no HEAD to reset to.
     let born = git(dir).args(["rev-parse", "-q", "--verify", "HEAD"]).stdout(Stdio::null()).status().is_ok_and(|s| s.success());
     let mut args = if born { vec!["--literal-pathspecs", "reset", "-q", "--"] } else { vec!["--literal-pathspecs", "rm", "-r", "-q", "--cached", "--"] };
     args.extend(paths.iter().map(String::as_str));
-    write_git(dir, &args)
+    write_git(runner, dir, &args)
 }
 
 /// Discard only the worktree side of one file. Recheck the row after confirmation:
 /// a path that has since been staged must never be treated as untracked.
-pub fn discard(dir: &Path, rel: &str, expected: Status) -> Result<(), String> {
+fn check_discard(dir: &Path, rel: &str, expected: Status) -> Result<(), String> {
     let status = run(dir, &["--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--", rel])
         .ok_or("Could not check file status")?;
     let status = std::str::from_utf8(&status).map_err(|_| "Invalid file name")?;
     if parse(status).unstaged.get(rel) != Some(&expected) || dir.join(rel).is_dir() {
         return Err("File status changed. Check Changes and try again.".into());
     }
+    Ok(())
+}
+
+pub fn trash_untracked(dir: &Path, rel: &str) -> Result<(), String> {
+    check_discard(dir, rel, Status::Untracked)?;
+    crate::files::trash(dir, rel).map(|_| ())
+}
+
+pub fn discard(runner: &ghostty::Runner, dir: &Path, rel: &str, expected: Status) -> Result<(), String> {
+    check_discard(dir, rel, expected)?;
     match expected {
-        Status::Modified | Status::Deleted => write_git(dir, &["--literal-pathspecs", "restore", "--worktree", "--", rel]),
-        Status::Untracked => crate::files::trash(dir, rel).map(|_| ()),
+        Status::Modified | Status::Deleted => write_git(runner, dir, &["--literal-pathspecs", "restore", "--worktree", "--", rel]),
         _ => Err("Cannot discard this change".into()),
     }
 }
@@ -168,7 +177,7 @@ pub enum SwitchResult {
     Failed(String),
 }
 
-pub fn switch(dir: &Path, branch: &str, stash: bool) -> SwitchResult {
+pub fn switch(runner: &ghostty::Runner, dir: &Path, branch: &str, stash: bool) -> SwitchResult {
     let mut stashed = false;
     if stash {
         let target = format!("refs/heads/{branch}");
@@ -181,19 +190,16 @@ pub fn switch(dir: &Path, branch: &str, stash: bool) -> SwitchResult {
         let tip = || run(dir, &["rev-parse", "--verify", "--quiet", "refs/stash"]);
         let before = tip();
         let label = format!("Ina before switching to {branch}");
-        let result = write_git(dir, &["stash", "push", "--include-untracked", "--message", &label]);
+        let result = write_git(runner, dir, &["stash", "push", "--include-untracked", "--message", &label]);
         stashed = tip() != before;
         if let Err(e) = result {
             return SwitchResult::Failed(format!("Stash failed. Check git stash list before retrying. {e}"));
         }
     }
     // Only offer a stash for checkout conflicts, never a bad ref, hook or worktree error.
-    let result = git(dir).env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0")
-        .args(["switch", "--no-guess", "--", branch]).stderr(Stdio::piped()).output();
-    let error = match result {
-        Ok(out) if out.status.success() => return SwitchResult::Done(stashed),
-        Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-        Err(e) => e.to_string(),
+    let error = match write_git(runner, dir, &["switch", "--no-guess", "--", branch]) {
+        Ok(()) => return SwitchResult::Done(stashed),
+        Err(e) => e,
     };
     if !stash && error.contains("would be overwritten by checkout") {
         return SwitchResult::Blocked;
@@ -202,30 +208,48 @@ pub fn switch(dir: &Path, branch: &str, stash: bool) -> SwitchResult {
     SwitchResult::Failed(format!("{note}Switch failed: {error}"))
 }
 
-pub fn pull(dir: &Path) -> Result<(), String> {
-    write_git(dir, &["pull", "--no-edit"])
+pub fn pull(runner: &ghostty::Runner, dir: &Path) -> Result<(), String> {
+    write_git(runner, dir, &["pull", "--no-edit"])
 }
 
-fn write_git(dir: &Path, args: &[&str]) -> Result<(), String> {
-    let out = git(dir).args(args).env("GIT_TERMINAL_PROMPT", "0")
-        .stderr(Stdio::piped()).output().map_err(|e| e.to_string())?;
-    if out.status.success() { return Ok(()) }
-    let error = if out.stderr.is_empty() { &out.stdout } else { &out.stderr };
-    Err(String::from_utf8_lossy(error).trim().to_owned())
+/// Use the interactive login environment, but never interpolate paths, messages
+/// or branch names into shell code. Each operation gets its own controlling TTY.
+fn write_git(runner: &ghostty::Runner, dir: &Path, args: &[&str]) -> Result<(), String> {
+    let p = git_program(crate::terminal::Terminal::shell(dir), args)?;
+    let display = args.iter().map(|arg| {
+        if arg.chars().all(|c| c.is_alphanumeric() || "-_./:".contains(c)) { arg.to_string() }
+        else { format!("{arg:?}") }
+    }).collect::<Vec<_>>().join(" ");
+    runner.run(p, format!("git {display}"))
 }
 
-pub fn commit(dir: &Path, message: &str) -> Result<(), String> {
-    write_git(dir, &["commit", "-m", message])
+fn git_program(mut p: ghostty::local::Program, args: &[&str]) -> Result<ghostty::local::Program, String> {
+    let fish = p.shell.file_name().is_some_and(|n| n == "fish");
+    let script = if fish {
+        r#"exec /usr/bin/env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE GPG_TTY=(tty) git $argv"#
+    } else {
+        r#"exec /usr/bin/env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE GPG_TTY="$(tty)" git "$@""#
+    };
+    p.args = vec!["-ilc".into(), script.into()];
+    if !fish { p.args.push("ina".into()); }
+    p.args.extend(["-C", p.cwd.to_str().ok_or("Invalid worktree path")?, "-c", "core.fsmonitor=false", "-c", "core.pager=cat"].map(String::from));
+    if args.first() == Some(&"switch") { p.env.push(("LC_ALL".into(), "C".into())); }
+    p.args.extend(args.iter().map(|s| s.to_string()));
+    Ok(p)
 }
 
-pub fn push(dir: &Path, changes_branch: &str, upstream: Option<&str>) -> Result<(), String> {
+pub fn commit(runner: &ghostty::Runner, dir: &Path, message: &str) -> Result<(), String> {
+    write_git(runner, dir, &["commit", "-m", message])
+}
+
+pub fn push(runner: &ghostty::Runner, dir: &Path, changes_branch: &str, upstream: Option<&str>) -> Result<(), String> {
     let local = format!("refs/heads/{changes_branch}");
     let target = upstream.and_then(|u| u.strip_prefix("origin/")).unwrap_or(changes_branch);
     let refspec = format!("{local}:refs/heads/{target}");
     if upstream.is_some() {
-        write_git(dir, &["push", "origin", &refspec])
+        write_git(runner, dir, &["push", "origin", &refspec])
     } else {
-        write_git(dir, &["push", "--set-upstream", "origin", &refspec])
+        write_git(runner, dir, &["push", "--set-upstream", "origin", &refspec])
     }
 }
 
@@ -458,6 +482,10 @@ pub fn head(dir: &Path, path: &str, limit: usize) -> Option<Vec<u8>> {
 pub mod tests {
     use super::*;
 
+    fn terminal() -> (ghostty::TerminalSession, ghostty::Runner) {
+        ghostty::TerminalSession::managed(Default::default(), std::sync::Arc::new(|| {})).unwrap()
+    }
+
     pub fn repo(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ina-git-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -472,13 +500,34 @@ pub mod tests {
     }
 
     #[test]
+    fn login_shell_runs_git_in_the_worktree_with_literal_arguments() {
+        let d = repo("login-git");
+        let (_session, runner) = terminal();
+        let home = d.join("shell");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::write(home.join(".zshrc"), "export GIT_AUTHOR_NAME='Login Environment'\ncd /\n").unwrap();
+        let message = "A \"quoted\" subject\n\n$(touch unwanted) `touch unwanted` $HOME";
+        let shell = ghostty::local::Program {
+            shell: "/bin/zsh".into(), args: vec![], cwd: d.clone(),
+            env: vec![("ZDOTDIR".into(), home.to_string_lossy().into_owned())],
+        };
+        let program = git_program(shell, &["commit", "--allow-empty", "-m", message]).unwrap();
+        runner.run(program, "git commit".into()).unwrap();
+        let out = run(&d, &["log", "-1", "--format=%an%n%B"]).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap().trim_end(), format!("Login Environment\n{message}"));
+        assert!(!d.join("unwanted").exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn discard_restores_only_the_selected_file_from_the_index() {
         let d = repo("discard");
+        let (_session, runner) = terminal();
         sh(&d, "echo base > 'a*'; echo base > another; git add .; git commit -qm base; echo staged > 'a*'; git add 'a*'; echo edit > 'a*'; echo keep > another");
-        assert!(discard(&d, "a*", Status::Untracked).is_err());
-        discard(&d, "a*", Status::Modified).unwrap();
+        assert!(trash_untracked(&d, "a*").is_err());
+        discard(&runner, &d, "a*", Status::Modified).unwrap();
         sh(&d, "git show ':a*' | grep -qx staged; grep -qx staged 'a*'; grep -qx keep another; rm 'a*'");
-        discard(&d, "a*", Status::Deleted).unwrap();
+        discard(&runner, &d, "a*", Status::Deleted).unwrap();
         sh(&d, "grep -qx staged 'a*'; grep -qx keep another");
         assert_eq!(changes(&d).staged.get("a*"), Some(&Status::Modified));
         std::fs::remove_dir_all(d).unwrap();
@@ -487,9 +536,10 @@ pub mod tests {
     #[test]
     fn switching_keeps_conflicting_work_and_stays_on_the_original_branch() {
         let d = repo("switch");
+        let (_session, runner) = terminal();
         sh(&d, "echo base > a; git add a; git commit -qm base; git branch other; echo main > a; git commit -qam main; echo edit > a");
         assert_eq!(local_branches(&d).unwrap(), ["main", "other"]);
-        assert_eq!(switch(&d, "other", false), SwitchResult::Blocked);
+        assert_eq!(switch(&runner, &d, "other", false), SwitchResult::Blocked);
         assert_eq!(changes(&d).branch, "main");
         assert_eq!(std::fs::read_to_string(d.join("a")).unwrap(), "edit\n");
         std::fs::remove_dir_all(d).unwrap();
@@ -498,8 +548,9 @@ pub mod tests {
     #[test]
     fn stash_switch_preserves_index_worktree_and_untracked_files() {
         let d = repo("stash-switch");
+        let (_session, runner) = terminal();
         sh(&d, "echo base > a; git add a; git commit -qm base; git branch other; echo staged > a; git add a; echo edited > a; echo new > loose");
-        assert_eq!(switch(&d, "other", true), SwitchResult::Done(true));
+        assert_eq!(switch(&runner, &d, "other", true), SwitchResult::Done(true));
         assert_eq!(changes(&d).branch, "other");
         assert!(changes(&d).files.is_empty());
         sh(&d, "git stash apply --index; git show :a | grep -qx staged; grep -qx edited a; grep -qx new loose");
@@ -509,8 +560,9 @@ pub mod tests {
     #[test]
     fn failed_stash_does_not_switch_branches() {
         let d = repo("stash-fail");
+        let (_session, runner) = terminal();
         sh(&d, "echo base > a; git add a; git commit -qm base; git branch other; echo edited > a; touch .git/index.lock");
-        assert!(matches!(switch(&d, "other", true), SwitchResult::Failed(_)));
+        assert!(matches!(switch(&runner, &d, "other", true), SwitchResult::Failed(_)));
         sh(&d, r#"test "$(git branch --show-current)" = main; grep -qx edited a"#);
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -518,6 +570,7 @@ pub mod tests {
     #[test]
     fn every_kind_of_change_is_seen() {
         let d = repo("status");
+        let (_session, runner) = terminal();
         sh(&d, "mkdir -p src/deep; for f in mod del old 'a b'; do echo $f-one-two-three > \"src/deep/$f\"; done; echo node_modules > .gitignore
             git add -A; git commit -qm x
             echo more >> src/deep/mod; rm src/deep/del; git mv src/deep/old src/new; echo x >> 'src/deep/a b'
@@ -534,15 +587,15 @@ pub mod tests {
         assert_eq!(c.staged.get("staged"), Some(&Status::Added));
         assert!(!c.unstaged.contains_key("staged"));
         sh(&d, "echo first > 'literal[1]'; echo separate > literal1");
-        stage(&d, &["literal[1]".into()]).unwrap();
+        stage(&runner, &d, &["literal[1]".into()]).unwrap();
         sh(&d, "echo second >> 'literal[1]'");
         let partial = changes(&d);
         assert_eq!(partial.staged.get("literal[1]"), Some(&Status::Added));
         assert_eq!(partial.unstaged.get("literal[1]"), Some(&Status::Modified));
         assert!(!partial.staged.contains_key("literal1"));
-        stage(&d, &["src/deep".into()]).unwrap();
+        stage(&runner, &d, &["src/deep".into()]).unwrap();
         assert_eq!(changes(&d).staged.get("src/deep/del"), Some(&Status::Deleted));
-        unstage(&d, &["src/deep".into(), "literal[1]".into()]).unwrap();
+        unstage(&runner, &d, &["src/deep".into(), "literal[1]".into()]).unwrap();
         let back = changes(&d);
         assert!(!back.staged.contains_key("src/deep/del") && !back.staged.contains_key("literal[1]"));
         assert_eq!(back.unstaged.get("literal[1]"), Some(&Status::Untracked));

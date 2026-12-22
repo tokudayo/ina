@@ -29,6 +29,14 @@ cd ~/src/my-project
 ina .
 ```
 
+## Git in the terminal
+
+The first Git action that changes a worktree creates a pinned **Ina** terminal there. Each command starts through your interactive login shell with its own terminal for prompts. The tab keeps the output between commands. Use **Ctrl+C** to interrupt a command, or close the tab when idle. Use a regular terminal tab for your own commands.
+
+Ina shows the terminal for commits, pushes, pulls, branch switches and failures. Staging, unstaging and restoring files stay quiet unless they take over 1.5 seconds or fail. Click **Git running…** in the status bar to answer a prompt while the panel is hidden.
+
+Git reads such as status, search and blame still run in the background. Moving an untracked file to Trash uses macOS.
+
 ## Build it yourself
 
 Install Rust 1.98 or later and the Xcode Command Line Tools, then run this from the repository root:

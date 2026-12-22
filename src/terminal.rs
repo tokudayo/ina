@@ -43,7 +43,10 @@ pub struct Terminal {
     /// It rang while it wasn't on screen.
     pub bell: bool,
     pub session: TerminalSession,
-    pty: Pty,
+    pty: Option<Pty>,
+    pub runner: Option<ghostty::Runner>,
+    pub running: bool,
+    pub reveal_at: Option<f64>,
     preedit: String,
     anchor: Option<(u16, u32)>,
     wheel: f32,
@@ -61,25 +64,39 @@ pub fn cell(style: TextStyle, scale: f32) -> (f32, f32) {
 
 impl Terminal {
     pub fn open(id: u64, cwd: &Path, theme: &TerminalTheme, scrollback: usize, waker: Waker) -> Result<Terminal, String> {
-        let shell = PathBuf::from(std::env::var_os("SHELL").filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into()));
-        let title = shell.file_name().unwrap_or(shell.as_os_str()).to_string_lossy().into_owned();
-        // Started from Finder there is no locale, and shells then mangle anything but ASCII.
-        let env = if ["LANG", "LC_ALL", "LC_CTYPE"].iter().any(|v| std::env::var_os(v).is_some()) { vec![] } else { vec![("LANG".into(), "en_US.UTF-8".into())] };
-        let program = Program { shell, args: vec![], cwd: cwd.to_owned(), env };
+        let program = Self::shell(cwd);
+        let title = program.shell.file_name().unwrap_or(program.shell.as_os_str()).to_string_lossy().into_owned();
         let config = TerminalConfig { scrollback_lines: scrollback, theme: theme.clone(), ..TerminalConfig::default() };
         let (session, pty) = TerminalSession::spawn_local(config, &program, waker)?;
-        Ok(Terminal { id, group: id, title, bell: false, session, pty, preedit: String::new(), anchor: None, wheel: 0.0, size: Cell::new((0, 0)), rows: RefCell::default() })
+        Ok(Self::new(id, title, session, Some(pty), None))
+    }
+
+    pub fn managed(id: u64, theme: &TerminalTheme, scrollback: usize, waker: Waker) -> Result<Terminal, String> {
+        let config = TerminalConfig { scrollback_lines: scrollback, theme: theme.clone(), ..TerminalConfig::default() };
+        let (session, runner) = TerminalSession::managed(config, waker)?;
+        Ok(Self::new(id, "Ina".into(), session, None, Some(runner)))
+    }
+
+    pub fn shell(cwd: &Path) -> Program {
+        let shell = PathBuf::from(std::env::var_os("SHELL").filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into()));
+        // Started from Finder there is no locale, and shells then mangle anything but ASCII.
+        let env = if ["LANG", "LC_ALL", "LC_CTYPE"].iter().any(|v| std::env::var_os(v).is_some()) { vec![] } else { vec![("LANG".into(), "en_US.UTF-8".into())] };
+        Program { shell, args: vec![], cwd: cwd.to_owned(), env }
+    }
+
+    fn new(id: u64, title: String, session: TerminalSession, pty: Option<Pty>, runner: Option<ghostty::Runner>) -> Self {
+        Terminal { id, group: id, title, bell: false, session, pty, runner, running: false, reveal_at: None, preedit: String::new(), anchor: None, wheel: 0.0, size: Cell::new((0, 0)), rows: RefCell::default() }
     }
 
     pub fn busy(&self) -> bool {
-        self.pty.busy()
+        self.running || self.pty.as_ref().is_some_and(Pty::busy)
     }
 
     /// Takes the emulator's events; whether the shell has ended.
     pub fn poll(&mut self) -> bool {
         for e in self.session.drain_events() {
             match e {
-                VtEvent::TitleChanged(t) if !t.trim().is_empty() => self.title = t.trim().to_owned(),
+                VtEvent::TitleChanged(t) if self.runner.is_none() && !t.trim().is_empty() => self.title = t.trim().to_owned(),
                 VtEvent::Bell => self.bell = true,
                 _ => {}
             }
@@ -307,7 +324,7 @@ impl Terminal {
         let (w, h) = (f32::from(snap.cols) * cw, f32::from(snap.rows) * ch);
         let c = snap.cursor;
         let mut screen = el().absolute(PAD, PAD).size(w, h);
-        let shown = c.visible && c.in_viewport;
+        let shown = c.visible && c.in_viewport && (self.runner.is_none() || self.running);
         let (x, y) = (f32::from(c.col) * cw, f32::from(c.row) * ch);
         let mut g = grid(snap.cols, cw, ch, rows).absolute(0.0, 0.0).size(w, h);
         if shown {
