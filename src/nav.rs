@@ -149,6 +149,16 @@ impl App {
         let limit = self.cfg.wrap_column;
         let Some(d) = self.ws_mut().and_then(Workspace::current_mut) else { return false };
         let Some(c) = &d.content else { return false };
+        if std::mem::take(&mut d.reveal_change) && d.editable_diff() {
+            let Some(row) = d.diff_rows.iter().position(|r| r.added || r.removed.is_some()) else { return false };
+            // A removed row has no caret position. Keep it visible and put the caret beside it.
+            let line = d.diff_rows[row..].iter().find_map(|r| r.new).unwrap_or_else(|| c.lines.len().saturating_sub(1));
+            let at = c.at(line, 0);
+            d.edit.put(at, at);
+            let y = (d.wraps(limit).visual(row, 0) as f32 * lh - d.height.get() * 0.35).max(0.0);
+            tx.scroll_to_instant(crate::edit::key_of(d), 0.0, y);
+            return true;
+        }
         let Some(line) = d.reveal.take() else { return false };
         if c.note.is_some() {
             return false;

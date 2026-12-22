@@ -624,6 +624,8 @@ fn the_whole_app() {
     ui.click("tab-changes");
     assert!(ui.rt.state.tab == SidebarTab::Changes);
     ui.rt.update(|a, _| a.split = false);
+    ui.click("change:false:notes.md");
+    ui.until("the first changed line in the diff", |a| a.doc().is_some_and(|d| d.editable_diff() && d.edit.head == "one\n".len()));
     ui.click("src/new.ts");
     ui.until("the untracked file's diff", |a| a.doc().is_some_and(|d| d.rel == "src/new.ts" && d.diff.is_some()));
     ui.click("tab-files");

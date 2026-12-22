@@ -243,6 +243,7 @@ pub struct Doc {
     pub width: Rc<Cell<f32>>,
     /// A line to scroll to once the file is there.
     pub reveal: Option<usize>,
+    pub reveal_change: bool,
     /// The line last gone to.
     pub marked: Option<usize>,
     pub edit: crate::edit::Edit,
@@ -255,7 +256,7 @@ impl Doc {
         Doc {
             path: root.join(rel), rel: rel.to_owned(), preview, show_diff: false, diff_rows: Vec::new(), diff_words: Vec::new(), wrap: RefCell::default(), rendered: false, content: None,
             diff: None, diagnostics: Vec::new(), scroll: Rc::default(), restore: false,
-            height: Rc::new(Cell::new(480.0)), width: Rc::default(), reveal: None, marked: None, edit: Default::default(), blame: None,
+            height: Rc::new(Cell::new(480.0)), width: Rc::default(), reveal: None, reveal_change: false, marked: None, edit: Default::default(), blame: None,
         }
     }
 

@@ -769,6 +769,12 @@ impl App {
                 }
             }
         }
+        let d = &mut w.docs[w.doc];
+        d.reveal_change = diff;
+        if diff {
+            d.reveal = None;
+            d.restore = false;
+        }
         (self.careted, self.take_caret) = (None, true);
         self.load_current();
         self.start_lsp();
@@ -1508,6 +1514,7 @@ impl App {
         changed |= self.update_palette();
         changed |= self.update_preview(tx);
         changed |= self.update_find();
+        changed |= self.ws_mut().and_then(Workspace::current_mut).is_some_and(|d| d.prepare_diff(mode));
         changed |= self.reveal(tx);
         if self.save_frame.is_some_and(|due| clock >= due) {
             self.save_frame = None;
@@ -1515,8 +1522,7 @@ impl App {
         }
         self.give_caret(tx);
         self.poll_edit(clock, tx);
-        let mode = if self.split { DiffMode::Split } else { DiffMode::Unified };
-        changed |= self.ws_mut().and_then(Workspace::current_mut).is_some_and(|d| d.prepare_diff(mode));
+
         let mut ended = Vec::new();
         let seen: Vec<u64> = if self.saved.panel { self.shown_terms().iter().map(|t| t.id).collect() } else { vec![] };
         for w in &mut self.spaces {
