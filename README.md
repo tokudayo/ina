@@ -38,3 +38,22 @@ Install Rust 1.98 or later and the Xcode Command Line Tools, then run this from 
 ```
 
 The first build also downloads Zig, Ghostty, and Sparkle, so give it a few minutes. You'll find the app and a disk image in `dist/`.
+
+## Releasing Ina
+
+Keep working on `main` and choose the version when you're ready to ship. A normal push leaves the stable release unchanged.
+
+- `./packaging/release.sh status` shows local commits since the last stable tag, the three possible versions and a suggestion based on commit titles. Running the script without arguments does the same.
+- `./packaging/release.sh preview` builds the current checkout, including uncommitted edits, in `dist/preview/`. It keeps the current version and publishes nothing. Run the app from that folder without replacing the installed copy.
+
+For a stable release, commit and push the changes first. On an Apple silicon Mac with GitHub CLI authenticated and the Sparkle signing key in the login Keychain, run **one** of these commands.
+
+| Command | When to use it | Example from 0.3.1 |
+| --- | --- | --- |
+| `./packaging/release.sh patch` | Fixes and polish | 0.3.2 |
+| `./packaging/release.sh minor` | Features or pre-1.0 compatibility changes | 0.4.0 |
+| `./packaging/release.sh major` | The first stable API or a later breaking change | 1.0.0 |
+
+The command publishes immediately. It updates both Cargo files, tests and builds the app, signs the appcast, then pushes the release commit and annotated tag together. GitHub release notes use commit titles, excluding merges and website-only commits. After verifying the published files, the script pushes the updated website links.
+
+If a run stops after tagging, keep `dist/` and finish that version before starting another bump. The release files, checksums and notes are there. Run `./packaging/test-release.sh` to test the workflow locally without publishing.
