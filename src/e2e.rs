@@ -796,6 +796,21 @@ fn the_whole_app() {
     ui.until("back", |a| rel(a) == Some("long.md") && a.doc().unwrap().marked == Some(98));
     ui.key(Key::Text("-".into()), Mods { ctrl: true, shift: true, ..Mods::default() });
     ui.until("forward", |a| rel(a) == Some("src/a.ts"));
+    ui.click("found:0");
+    ui.until("first match focused", |a| a.code_focused && a.doc().unwrap().edit.head == 0);
+    let original = body(&ui);
+    ui.rt.update(|a, tx| a.paste_code("export const extra = 0;\n\n", tx));
+    ui.until("unsaved matches", |a| a.search.results.iter().map(|f| f.hit.line).eq([0, 2, 3]));
+    ui.click("found:2");
+    ui.until("the shifted match", |a| a.doc().unwrap().marked == Some(3));
+    ui.cmd('a');
+    ui.rt.update(|a, tx| a.paste_code("nothing here\n", tx));
+    ui.until("removed matches", |a| a.search.results.is_empty());
+    ui.cmd('z');
+    ui.until("restored matches", |a| a.search.results.len() == 3);
+    ui.cmd('z');
+    ui.until("original matches", |a| a.search.results.iter().map(|f| f.hit.line).eq([0, 1]));
+    assert_eq!(body(&ui), original);
     sh(&d, "rm long.md");
     ui.click("tab-files");
 

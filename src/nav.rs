@@ -1,6 +1,7 @@
 //! Getting around: opening a place, going back, finding in the file and the project, and what a
 //! language server knows of a symbol.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -40,6 +41,9 @@ pub struct Search {
     pub more: bool,
     pub busy: bool,
     running: Running,
+    project: bool,
+    /// Unsaved versions already reflected in the project results.
+    buffers: HashMap<String, u64>,
     seq: u64,
     due: Option<f64>,
     /// The query as last looked at.
@@ -290,6 +294,7 @@ impl App {
             self.search.clear();
             return;
         };
+        self.search.project = true;
         self.search.busy = true;
         self.task(move || {
             let (results, more) = search::project(&root, &query, &running);
@@ -309,7 +314,19 @@ impl App {
         if due {
             self.search_now();
         }
-        due
+        if due || !self.search.project || self.search.busy {
+            return due;
+        }
+        let Some(w) = self.spaces.get(self.active) else { return false };
+        let changed = self.search.update_buffers(w);
+        if changed {
+            self.search.show(self.cfg.search_tree);
+        }
+        // A discarded buffer needs its disk results back.
+        if !self.search.buffers.is_empty() && self.search.buffers.keys().any(|p| !w.docs.iter().any(|d| d.rel == *p)) {
+            self.search_now();
+        }
+        changed
     }
 
     pub fn searched(&mut self, seq: u64, title: String, results: Vec<Found>, more: bool) -> bool {
@@ -318,6 +335,10 @@ impl App {
         }
         let s = &mut self.search;
         (s.busy, s.title, s.results, s.more) = (false, title, results, more);
+        s.buffers.clear();
+        if s.project && let Some(w) = self.spaces.get(self.active) {
+            s.update_buffers(w);
+        }
         s.show(self.cfg.search_tree);
         true
     }
@@ -390,6 +411,8 @@ impl App {
             (Ask::Definition, [(path, line, _)]) => self.go(&rel(path), Some(*line), false),
             _ => {
                 // Reading the lines they are on is for another thread.
+                self.search.project = false;
+                self.search.due = None;
                 self.search.running.stop();
                 self.next += 1;
                 let seq = self.next;
@@ -581,8 +604,41 @@ impl App {
 impl Search {
     pub fn clear(&mut self) {
         self.running.stop();
+        self.project = false;
+        self.buffers.clear();
+        self.seq = 0;
         (self.results, self.title, self.more, self.busy, self.due) = (Vec::new(), String::new(), false, false, None);
         self.shown.set([], false);
+    }
+
+    /// Replace just the edited file's rows, including when undo returns it to disk.
+    fn update_buffers(&mut self, w: &Workspace) -> bool {
+        let mut changed = false;
+        for d in &w.docs {
+            if d.is_untitled() || Path::new(&d.rel).is_absolute() { continue; }
+            let previous = self.buffers.get(&d.rel).copied();
+            if d.edit.dirty() {
+                if previous == Some(d.edit.version) { continue; }
+                self.buffers.insert(d.rel.clone(), d.edit.version);
+            } else if self.buffers.remove(&d.rel).is_none() || previous == Some(d.edit.version) {
+                continue;
+            }
+            let Some(c) = &d.content else { continue };
+            let start = self.results.partition_point(|f| f.path < d.rel);
+            let end = start + self.results[start..].partition_point(|f| f.path == d.rel);
+            let exact = search::exact(&self.title);
+            let hits = (0..c.lines.len()).filter_map(|line| {
+                let text = c.line(line);
+                let (start, end) = search::next(text, &self.title, exact, 0)?;
+                let (text, at) = search::window(text, start, end);
+                Some(Found { path: d.rel.clone(), hit: Hit { line, start, end }, text, at })
+            }).take(search::MAX_IN_PROJECT);
+            self.results.splice(start..end, hits);
+            self.more |= self.results.len() > search::MAX_IN_PROJECT;
+            self.results.truncate(search::MAX_IN_PROJECT);
+            changed = true;
+        }
+        changed
     }
 
     /// Lays out the results again, as a list or in their folders.
