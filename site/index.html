@@ -65,7 +65,8 @@ p{margin:0}
 .hero h1 span{display:block}
 /* "quiet" settles: it arrives blurred and loose, then comes into focus as its letters draw together,
    a little dimmer than the words around it */
-.settle{display:inline-block}
+/* Safari clips a filtered box to its edges: the padding makes room for the q's tail and the t's bar */
+.settle{display:inline-block;padding:20px;margin:-20px}
 @media (prefers-reduced-motion:no-preference){.settle{animation:settle 1.8s cubic-bezier(.2,.7,.2,1) .25s both}}
 @keyframes settle{from{filter:blur(10px);letter-spacing:.08em;opacity:.35}}
 .hero .side{display:grid;gap:22px;justify-items:center}
