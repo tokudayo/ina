@@ -1,5 +1,6 @@
-// Draws Ina's icon: swift icon.swift <logo.svg> <out.png> <size> <plate #rrggbb> <ink #rrggbb> [full]
+// Draws Ina's icon: swift icon.swift <logo.svg> <out.png> <size> <plate #rrggbb> <ink #rrggbb> [full] [filled]
 // With `full`, the plate fills the image, as a favicon does, rather than sitting on Apple's grid.
+// With `filled`, the bell is solid ink with plate-coloured eyes, rather than an ink line.
 // The jellyfish is assets/logo.svg; only its colours are chosen here, so another colourway is two arguments.
 import AppKit
 
@@ -11,7 +12,7 @@ func color(_ hex: String) -> CGColor {
     return CGColor(srgbRed: CGFloat(v >> 16 & 255) / 255, green: CGFloat(v >> 8 & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
 }
 let (plate, ink) = (color(args[4]), color(args[5]))
-let full = args.count > 6 && args[6] == "full"
+let (full, filled) = (args.dropFirst(6).contains("full"), args.dropFirst(6).contains("filled"))
 
 /// The `d` of the path with this id, made a CGPath. The logo uses only M, C, V and Z, all absolute.
 func path(_ id: String) -> CGPath {
@@ -47,10 +48,11 @@ ctx.setFillColor(plate); ctx.fillPath()
 
 // Its extent, line included: x 14 to 286 and y 32 to 258. Up to 32 pixels it is a little bigger and bolder.
 let small = size <= 32
-let s = (full ? 0.78 * 1024 : (small ? 0.76 : 0.70) * 824) / 272
+let s = (full ? 0.78 * 1024 : (small ? 0.76 : 0.70) * 824) / (filled ? 240 : 272)  // Filled, the line melts into the plate, so the solid part sets the size.
 ctx.translateBy(x: 512, y: 512); ctx.scaleBy(x: s, y: s); ctx.translateBy(x: -150, y: -(32 + 258) / 2)
-ctx.setStrokeColor(ink); ctx.setLineCap(.round); ctx.setLineJoin(.round)
+ctx.setFillColor(ink); ctx.setStrokeColor(filled ? plate : ink); ctx.setLineCap(.round); ctx.setLineJoin(.round)
 ctx.setLineWidth(small ? 20 : 16)
+if filled { ctx.addPath(path("bell")); ctx.fillPath() }
 for id in ["bell", "eyes"] { ctx.addPath(path(id)); ctx.strokePath() }
 
 try! NSBitmapImageRep(cgImage: ctx.makeImage()!).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: out))

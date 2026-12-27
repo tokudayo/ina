@@ -16,13 +16,13 @@ trap 'rm -rf "$work"' EXIT
 swiftc -O -o "$work/draw" packaging/icon.swift
 mkdir "$work/Ina.iconset"
 for s in 16 32 128 256 512; do
-  "$work/draw" assets/logo.svg "$work/Ina.iconset/icon_${s}x${s}.png" "$s" "$plate" "$ink"
-  "$work/draw" assets/logo.svg "$work/Ina.iconset/icon_${s}x${s}@2x.png" $((s * 2)) "$plate" "$ink"
+  "$work/draw" assets/logo.svg "$work/Ina.iconset/icon_${s}x${s}.png" "$s" "$plate" "$ink" filled
+  "$work/draw" assets/logo.svg "$work/Ina.iconset/icon_${s}x${s}@2x.png" $((s * 2)) "$plate" "$ink" filled
 done
 iconutil -c icns -o assets/Ina.icns "$work/Ina.iconset"
 # The site's favicon: the same, but filling its square, as favicons do.
-"$work/draw" assets/logo.svg site/favicon.png 64 "$plate" "$ink" full
-"$work/draw" assets/logo.svg "${1:-$work/preview.png}" 512 "$plate" "$ink"
+"$work/draw" assets/logo.svg site/favicon.png 64 "$plate" "$ink" full filled
+"$work/draw" assets/logo.svg "${1:-$work/preview.png}" 512 "$plate" "$ink" filled
 
 # Keep the README legible against both GitHub backgrounds.
 sed -E -e 's/viewBox="0 0 300 260"/viewBox="14 32 272 226" width="96" height="80"/' \

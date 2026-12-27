@@ -55,7 +55,7 @@ p{margin:0}
 .btn.main{background:var(--ink);color:var(--bg)}
 .btn.quiet{color:var(--ink);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);transition:transform .15s,background-color .15s}
 .btn.quiet:hover{background:rgba(255,255,255,.06)}
-/* Brand mark */
+/* Brand mark: the header holds its shape, from assets/logo.svg, and the hero reuses it */
 .corner{position:absolute;display:flex;align-items:center;pointer-events:none}
 @media(max-width:900px){.peek{display:none}}
 /* hero */
@@ -81,7 +81,7 @@ p{margin:0}
 .ask button svg{flex:none}
 @media(max-width:480px){.hero .cta{flex-direction:column;align-items:stretch;width:min(100%,300px)}.hero .cta .btn{justify-content:center}}
 .preview{position:relative;margin-top:clamp(56px,7vw,96px)}
-.peek{position:absolute;z-index:0;width:clamp(40px,4.5vw,60px);right:8%;bottom:100%;color:var(--ina-lavender);background:none;border:0;padding:0;transform-origin:center bottom}
+.peek{position:absolute;z-index:0;width:clamp(40px,4.5vw,60px);right:8%;bottom:100%;background:none;border:0;padding:0;transform-origin:center bottom}
 .peek svg{transform-origin:center bottom;display:block;width:100%;height:auto;overflow:visible}
 .peek.swim{cursor:pointer;z-index:2;left:0;top:0;right:auto;bottom:auto;will-change:transform}
 .peek.behind{z-index:0}
@@ -179,7 +179,7 @@ p{margin:0}
 .hero{position:relative;isolation:isolate;padding-top:clamp(112px,9vw,144px)}
 .mast{position:absolute;inset:0 max(5vw,16px) auto;height:80px;display:flex;align-items:center;padding-left:44px;font-size:23px;letter-spacing:-.05em;color:white;z-index:4}
 .corner{opacity:1;height:80px;z-index:5;width:34px;left:max(5vw,16px,50vw - 620px);right:auto;padding:0;margin:0}
-.corner svg{width:30px;color:var(--ina-lavender)}
+.corner svg{width:30px}
 .hero h1{letter-spacing:-.06em;line-height:1}
 .settle{font:italic 1.12em/.85 Georgia,serif;letter-spacing:-.055em;color:var(--ina-lavender)}
 .hero .lede{max-width:28em;line-height:1.5;color:#afacba}
@@ -199,7 +199,7 @@ p{margin:0}
 </head>
 <body>
 
-<div class="corner" aria-hidden="true"><svg viewBox="14 32 272 226" width="34" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><path d="M40 190 C40 90 90 40 150 40 C210 40 260 90 260 190 C280 196 284 222 262 232 C246 240 232 230 222 222 C210 246 186 246 176 226 C168 248 132 248 124 226 C114 246 90 246 78 222 C68 230 54 240 38 232 C16 222 20 196 40 190 Z"/><path d="M118 118 V152 M182 118 V152"/></svg></div>
+<div class="corner" aria-hidden="true"><svg viewBox="14 32 272 226" width="34" fill="none" stroke="var(--ina-plate)" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><path id="bell" fill="var(--ina-lavender)" d="M40 190 C40 90 90 40 150 40 C210 40 260 90 260 190 C280 196 284 222 262 232 C246 240 232 230 222 222 C210 246 186 246 176 226 C168 248 132 248 124 226 C114 246 90 246 78 222 C68 230 54 240 38 232 C16 222 20 196 40 190 Z"/><path id="eyes" d="M118 118 V152 M182 118 V152"/></svg></div>
 <header class="band hero" id="top">
   <canvas class="drift" aria-hidden="true"></canvas>
   <strong class="mast wrap">Ina</strong>
@@ -212,9 +212,9 @@ p{margin:0}
       </div>
     </div>
     <div class="preview rise" style="--d:.35s">
-      <button type="button" class="peek" aria-label="Play with Ina" disabled><svg viewBox="14 32 272 226" fill="none" stroke="currentColor" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M40 190 C40 90 90 40 150 40 C210 40 260 90 260 190 C280 196 284 222 262 232 C246 240 232 230 222 222 C210 246 186 246 176 226 C168 248 132 248 124 226 C114 246 90 246 78 222 C68 230 54 240 38 232 C16 222 20 196 40 190 Z" fill="var(--bg)"/>
-        <path class="eyes" d="M118 118 V152 M182 118 V152"/>
+      <button type="button" class="peek" aria-label="Play with Ina" disabled><svg viewBox="14 32 272 203" fill="none" stroke="var(--ina-plate)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
+        <use href="#bell"/>
+        <use class="eyes" href="#eyes"/>
         <path class="lids" opacity="0" d="M103 142 Q118 154 133 142 M167 142 Q182 154 197 142"/>
       </svg></button>
       <div class="window"><img id="shot" src="shots/ink.jpg" width="2480" height="1509" alt="Ina, in its own Ina Ink theme, showing a TypeScript file with changed lines marked, the project's files beside it and a terminal below running git log and git diff."></div>
