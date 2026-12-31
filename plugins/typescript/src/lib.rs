@@ -1,4 +1,4 @@
-//! TypeScript and JavaScript, through TypeScript 7's own server.
+//! TypeScript and JavaScript, through the project's native server or an LSP adapter for tsserver.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,6 +9,9 @@ const VERSION: &str = "7.0.2";
 const URL: &str = "https://registry.npmjs.org/@typescript/typescript-darwin-arm64/-/typescript-darwin-arm64-7.0.2.tgz";
 /// npm's `dist.integrity` for it, in hex.
 const SHA512: &str = "828c336abf4cc12fda456a7a7f76b8294ab34630198ceb2618d08ce8b713817ba6f9d05f82c05530df8082f38209b82e5f289c93a2c986906ccf131e6c9f2cc8";
+
+const ADAPTER_URL: &str = "https://registry.npmjs.org/typescript-language-server/-/typescript-language-server-5.3.0.tgz";
+const ADAPTER_SHA512: &str = "e69ba87f164780574062d7cda66c0202f82d698820f30ad49c7df49bb65edd0ba0b8877944d45a74a012a4ea720f14f251d005e751638537639ed2f0fc4b9671";
 
 pub struct TypeScript;
 
@@ -57,7 +60,7 @@ impl LanguageServer for Server {
 
     /// The project's own, then Ina's, then one on PATH.
     fn find(&self, p: &Project) -> Result<Launch, String> {
-        let mut old = None;
+        let mut note = String::new();
         if p.trusted {
             for dir in p.folders() {
                 let modules = dir.join("node_modules");
@@ -67,13 +70,19 @@ impl LanguageServer for Server {
                     if major(&v) >= 7 && bin.is_file() {
                         return Ok(launch(bin, &v));
                     }
-                    old = Some(v);
+                    if (1..7).contains(&major(&v)) {
+                        let server = modules.join("typescript/lib/tsserver.js");
+                        if !server.is_file() {
+                            return Err(format!("TypeScript {v} is missing tsserver.js. Check project dependencies"));
+                        }
+                        return adapter(p, &server, &v);
+                    }
+                    note = format!(" (project uses {v})");
                     break;
                 }
             }
         }
-        let note = old.map_or(String::new(), |v| format!(" (project uses {v})"));
-        if Own.installed(&p.home) {
+        if native_installed(&p.home) {
             return Ok(launch(binary(&p.home), &format!("{VERSION}{note}")));
         }
         if let Some(bin) = tools::which("tsc")
@@ -82,12 +91,36 @@ impl LanguageServer for Server {
         {
             return Ok(launch(bin, &format!("{v}{note}")));
         }
-        Err(format!("no TypeScript 7{note}: install it in Settings → Plugins"))
+        Err(format!("no TypeScript server{note}: install it in Settings → Plugins"))
     }
 }
 
+fn adapter_script(home: &Path) -> PathBuf {
+    home.join("adapter/package/lib/cli.mjs")
+}
+
+fn adapter(p: &Project, server: &Path, version: &str) -> Result<Launch, String> {
+    let local = p.folders().map(|d| d.join("node_modules/.bin/typescript-language-server")).find(|b| b.is_file());
+    let script = adapter_script(&p.home);
+    let (program, mut args) = if let Some(bin) = local {
+        (bin, vec![])
+    } else if script.is_file() {
+        let node = tools::which("node").ok_or("TypeScript support needs Node.js 20+ on PATH")?;
+        (node, vec![script.to_string_lossy().into_owned()])
+    } else if let Some(bin) = tools::which("typescript-language-server") {
+        (bin, vec![])
+    } else {
+        return Err(format!("TypeScript {version} needs typescript-language-server. Install in Settings → Plugins"));
+    };
+    args.push("--stdio".into());
+    Ok(Launch {
+        program, args, label: format!("typescript {version}"),
+        initialization_options: Some(serde_json::json!({"tsserver": {"path": server}, "disableAutomaticTypingAcquisition": true})),
+    })
+}
+
 fn launch(program: PathBuf, version: &str) -> Launch {
-    Launch { program, args: vec!["--lsp".into(), "--stdio".into()], label: format!("typescript {version}") }
+    Launch { initialization_options: None, program, args: vec!["--lsp".into(), "--stdio".into()], label: format!("typescript {version}") }
 }
 
 fn version(package: &Path) -> Option<String> {
@@ -103,20 +136,36 @@ fn binary(home: &Path) -> PathBuf {
     home.join("package/lib/tsc")
 }
 
-/// The native compiler from npm. It needs no Node.
+fn native_installed(home: &Path) -> bool {
+    binary(home).is_file() && version(&home.join("package/package.json")).as_deref() == Some(VERSION)
+}
+
 struct Own;
 
 impl Tool for Own {
+    fn server(&self) -> Option<&dyn LanguageServer> {
+        Some(&Server)
+    }
+
     fn describe(&self) -> String {
-        format!("TypeScript {VERSION} for projects that don't have their own (27.5 MB on disk), from\n  {URL}")
+        format!("typescript-language-server for older projects (requires Node.js 20+) and TypeScript {VERSION} for projects without TypeScript (30 MB total), from\n  {ADAPTER_URL}\n  {URL}")
     }
 
     fn installed(&self, home: &Path) -> bool {
-        binary(home).is_file() && version(&home.join("package/package.json")).as_deref() == Some(VERSION)
+        native_installed(home) && adapter_script(home).is_file() && version(&home.join("adapter/package/package.json")).as_deref() == Some("5.3.0")
     }
 
     fn install(&self, home: &Path) -> Result<(), String> {
-        tools::replace(home, |dir| tools::fetch_tar(URL, SHA512, 64 << 20, dir))
+        let install_adapter = |dir: &Path| tools::fetch_tar(ADAPTER_URL, ADAPTER_SHA512, 8 << 20, dir);
+        if native_installed(home) {
+            return tools::replace(&home.join("adapter"), install_adapter);
+        }
+        tools::replace(home, |dir| {
+            tools::fetch_tar(URL, SHA512, 64 << 20, dir)?;
+            let adapter = dir.join("adapter");
+            std::fs::create_dir(&adapter).map_err(|e| e.to_string())?;
+            install_adapter(&adapter)
+        })
     }
 }
 
@@ -125,7 +174,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_nearest_copy_wins_and_an_old_one_is_passed_over() {
+    fn the_nearest_copy_selects_the_protocol_and_untrusted_projects_use_neither() {
         let d = std::env::temp_dir().join(format!("ina-ts-{}", std::process::id()));
         tools::remove(&d).unwrap();
         let (root, home) = (d.join("repo"), d.join("home"));
@@ -143,12 +192,25 @@ mod tests {
         let at = |f: &str, trusted| Project { root: root.clone(), file: root.join(f), trusted, home: home.clone() };
         assert_eq!(Server.find(&at("apps/web/src/a.ts", true)).unwrap().label, "typescript 7.1.0");
         assert_eq!(Server.find(&at("lib/a.ts", true)).unwrap().program, root.join("node_modules/.bin/tsc"));
-        // Ina's own takes over where the project's can't serve.
+        // A hoisted adapter must use the nested project's compiler, even with Ina's fallback installed.
+        let adapter = root.join("node_modules/.bin/typescript-language-server");
+        std::fs::write(&adapter, "").unwrap();
         std::fs::create_dir_all(home.join("package/lib")).unwrap();
         std::fs::write(home.join("package/lib/tsc"), "").unwrap();
         std::fs::write(home.join("package/package.json"), format!(r#"{{"version":"{VERSION}"}}"#)).unwrap();
-        let l = Server.find(&at("apps/old/a.ts", true)).unwrap();
-        assert_eq!((l.program, l.label), (binary(&home), format!("typescript {VERSION} (project uses 5.9.3)")));
+        assert!(Server.find(&at("apps/old/a.ts", true)).unwrap_err().contains("tsserver.js"));
+        for v in ["5.9.3", "6.0.3"] {
+            put(root.join("apps/old"), v);
+            let server = root.join("apps/old/node_modules/typescript/lib/tsserver.js");
+            std::fs::create_dir_all(server.parent().unwrap()).unwrap();
+            std::fs::write(&server, "").unwrap();
+            let l = Server.find(&at("apps/old/a.ts", true)).unwrap();
+            assert_eq!(l.program, adapter);
+            assert_eq!(l.args, ["--stdio"]);
+            assert_eq!(l.label, format!("typescript {v}"));
+            assert_eq!(l.initialization_options.unwrap()["tsserver"]["path"], serde_json::json!(server));
+            assert_eq!(Server.find(&at("apps/old/a.ts", false)).unwrap().program, binary(&home));
+        }
         assert_eq!(Server.find(&at("lib/a.ts", false)).unwrap().program, binary(&home), "an untrusted project's isn't run");
         tools::remove(&d).unwrap();
     }

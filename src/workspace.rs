@@ -25,6 +25,8 @@ pub type Listing = BTreeMap<String, Vec<Node>>;
 /// A language server in a worktree.
 pub struct Server {
     pub kind: Arc<dyn LanguageServer>,
+    /// The file that selected the server for this worktree.
+    pub file: PathBuf,
     /// Tells this server's messages from those of one it replaced.
     pub generation: u64,
     pub state: ServerState,

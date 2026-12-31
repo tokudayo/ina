@@ -1,5 +1,5 @@
 //! Drives the real app, headless: real shells, git, files and (with `INA_TEST_LSP`, a TypeScript 7
-//! `tsc`) a real language server.
+//! `tsc`, or `INA_TEST_NODE_MODULES`, a directory containing TypeScript and its adapter) a real server.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -172,7 +172,7 @@ impl LanguageServer for FakeServer {
     }
     fn find(&self, p: &Project) -> Result<Launch, String> {
         assert!(!p.file.ends_with("broken.fake"), "a plugin's bug");
-        Ok(Launch { program: "/usr/bin/python3".into(), args: vec!["-c".into(), FAKE.into()], label: self.0.into() })
+        Ok(Launch { initialization_options: None, program: "/usr/bin/python3".into(), args: vec!["-c".into(), FAKE.into()], label: self.0.into() })
     }
 }
 
@@ -379,6 +379,11 @@ fn the_whole_app() {
     // Opening a nested file without using the tree loads its ancestors.
     ui.rt.update(|a, _| a.open("src/a.ts", false, false));
     ui.until("tree follows the nested file", |a| a.ws().unwrap().files.is_selected("src/a.ts"));
+    ui.click("setup-language");
+    ui.frame();
+    assert!(ui.rt.find("switch:plugins.typescript").is_some());
+    assert!(!ui.rt.state.cfg.plugins["typescript"].on);
+    ui.cmd('w');
     ui.rt.update(|a, _| a.open("notes.md", false, false));
     ui.until("tree follows a second tab", |a| a.ws().unwrap().files.is_selected("notes.md"));
     ui.click("src");
@@ -399,6 +404,7 @@ fn the_whole_app() {
     ui.click("src/a.ts");
     ui.until("the file", |a| rel(a) == Some("src/a.ts"));
     assert!(ui.texts().iter().any(|t| t == "export const a: number = 1;"), "{:?}", ui.texts());
+    assert!(ui.rt.find("setup-language").is_some());
     // It has the caret and takes typing.
     for _ in 0..5 {
         ui.frame();
@@ -1384,7 +1390,11 @@ fn the_whole_app() {
     ui.rt.update(|a, tx| a.close_find(tx));
     sh(&d, "rm -r kept");
 
-    if server.is_some() {
+    let modules = std::env::var_os("INA_TEST_NODE_MODULES");
+    if let Some(dir) = &modules {
+        std::os::unix::fs::symlink(dir, d.join("node_modules")).unwrap();
+    }
+    if server.is_some() || modules.is_some() {
         assert_eq!(cli("enable typescript --no-install", "").0, 0);
         ui.click("tab-files");
         ui.click("src/a.ts");
@@ -1401,7 +1411,7 @@ fn the_whole_app() {
         }
         assert!(ui.rt.find("hover-card").is_some(), "the card stays while the pointer does");
     }
-    if server.is_some() {
+    if server.is_some() || modules.is_some() {
         // The definition of what is clicked with ⌘, in another file; its references; its symbols.
         sh(&d, "printf 'import { a } from \"./a\";\n\nexport function use(): number {\n  return a;\n}\n' > src/c.ts");
         ui.until("the new file", |a| a.ws().unwrap().files.contains("src/c.ts"));
@@ -1418,6 +1428,12 @@ fn the_whole_app() {
         ui.cmd_shift('o');
         ui.until("the symbols", |a| a.palette.as_ref().and_then(|p| p.symbols.as_ref()).is_some_and(|s| s.iter().map(|s| &*s.name).collect::<Vec<_>>() == ["a", "b"]));
         ui.key(Key::Escape, Mods::default());
+        // Leave the same tab order for the save/close checks with and without a real server.
+        for path in ["src/c.ts", "src/a.ts"] {
+            if let Some(i) = ui.rt.state.ws().unwrap().docs.iter().position(|d| d.rel == path) {
+                ui.rt.state.close_doc(i);
+            }
+        }
     }
 
     // A file dropped from elsewhere opens by its whole path; one of this worktree, as its own.

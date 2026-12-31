@@ -55,6 +55,7 @@ impl App {
         // Where the `ina` command stands may have changed in a shell meanwhile.
         if self.editor_tab != EditorTab::Settings {
             self.shell_command(None);
+            self.check_tools();
         }
         let editing = self.settings.get_or_insert_with(Settings::default).editor.is_some();
         if self.editor_tab != EditorTab::Settings {
@@ -62,6 +63,20 @@ impl App {
             if editing { tx.focus_when_shown(EDITOR, false) } else { tx.blur() }
         }
         tx.scroll_into_view("tab-settings");
+    }
+
+    pub fn open_plugins(&mut self, tx: &mut Tx) {
+        self.open_settings(tx);
+        if self.settings.as_ref().is_some_and(|s| s.editor.is_some() && !s.dirty()) {
+            self.settings_mode(false, tx);
+        }
+        if let Some(s) = &mut self.settings
+            && s.editor.is_none()
+            && let Some(i) = self.file.schema.sections.iter().position(|sec| sec.id == "plugins")
+        {
+            s.filter = TextEdit::default();
+            s.section = i;
+        }
     }
 
     pub fn pause_settings(&mut self) {

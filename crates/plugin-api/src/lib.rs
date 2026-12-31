@@ -73,6 +73,8 @@ impl Project {
 pub struct Launch {
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// Server-specific options for the LSP initialize request.
+    pub initialization_options: Option<serde_json::Value>,
     /// What the status bar calls it: "typescript 7.0.2".
     pub label: String,
 }
@@ -96,7 +98,12 @@ pub trait LanguageServer: Send + Sync {
 pub trait Tool: Send + Sync {
     /// What installing does, with where from and how big: shown before asking.
     fn describe(&self) -> String;
+    /// Only the plugin's managed copy, as reported by `ina plugin list`.
     fn installed(&self, home: &Path) -> bool;
+    /// If this tool supplies a server, discovery can make installation unnecessary.
+    fn server(&self) -> Option<&dyn LanguageServer> {
+        None
+    }
     /// Puts it in `home`, replacing what was there only once all went well.
     fn install(&self, home: &Path) -> Result<(), String>;
 }

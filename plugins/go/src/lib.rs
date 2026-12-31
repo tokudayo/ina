@@ -59,10 +59,10 @@ impl LanguageServer for Server {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("go/bin")));
         let theirs = tools::which("gopls").or_else(|| bin.map(|b| b.join("gopls")).filter(|b| b.is_file()));
         if let Some(program) = theirs {
-            return Ok(Launch { program, args: vec![], label: "gopls".into() });
+            return Ok(Launch { initialization_options: None, program, args: vec![], label: "gopls".into() });
         }
         if Own.installed(&p.home) {
-            return Ok(Launch { program: p.home.join("gopls"), args: vec![], label: format!("gopls {VERSION}") });
+            return Ok(Launch { initialization_options: None, program: p.home.join("gopls"), args: vec![], label: format!("gopls {VERSION}") });
         }
         Err("no gopls: ina plugin enable go".into())
     }
@@ -76,6 +76,10 @@ fn go() -> Option<PathBuf> {
 struct Own;
 
 impl Tool for Own {
+    fn server(&self) -> Option<&dyn LanguageServer> {
+        Some(&Server)
+    }
+
     fn describe(&self) -> String {
         format!("gopls {VERSION}, if you have none, by running\n  go install golang.org/x/tools/gopls@{VERSION}\n  It downloads the source of gopls and what it depends on, and may download a newer Go to build it")
     }

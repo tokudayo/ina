@@ -168,7 +168,7 @@ impl Client {
             send(Event::Exited);
         }).map_err(|e| e.to_string())?;
         let mut c = Client { child, out, state: State::Starting, utf8: false, pull: false, next: 1, asked: HashMap::new(), docs: HashMap::new() };
-        c.request(Asked::Initialize, "initialize", json!({
+        let mut params = json!({
             "processId": std::process::id(), "rootUri": uri(root), "clientInfo": {"name": "ina"},
             "workspaceFolders": [{"uri": uri(root), "name": root.file_name().unwrap_or_default().to_string_lossy()}],
             "capabilities": {
@@ -181,7 +181,11 @@ impl Client {
                     "synchronization": {},
                 },
             },
-        }));
+        });
+        if let Some(options) = &launch.initialization_options {
+            params["initializationOptions"] = options.clone();
+        }
+        c.request(Asked::Initialize, "initialize", params);
         Ok(c)
     }
 

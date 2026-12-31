@@ -1,8 +1,18 @@
 # Language plugins
 
-Enable Go or TypeScript in **Settings → Plugins**. With the appropriate server enabled, use **F12** for a definition and **⇧F12** for references.
+Open a Go, TypeScript or JavaScript file and click **Set up…** in the status bar, or open **Settings → Plugins**. Turn on the plugin and choose **Install** if you need Ina’s tools. The setup link stays hidden once you’ve explicitly turned the plugin off. Use **F12** for a definition and **⇧F12** for references.
 
-Go uses `gopls`. TypeScript uses a project’s TypeScript 7+ installation. For a project on an older TypeScript, or none, it offers to install its own TypeScript 7 under the switch, or with `ina plugin enable typescript`. To prevent plugins from running programs from a repository, set `plugins.project_programs` to `false` in `~/.config/ina/config.json5`.
+Go uses `gopls`. TypeScript selects a server when the first matching file opens in a worktree. It looks for the nearest installed `typescript` package up to the worktree root.
+
+- **TypeScript 5 and 6** use the project’s `tsserver.js` through `typescript-language-server`. Ina looks for the adapter in the project, then its own installation, then on PATH. Ina’s adapter requires Node.js 20 or newer on PATH.
+- **TypeScript 7+** uses the project’s native `tsc --lsp`.
+- **No project TypeScript** uses Ina’s native server, then a compatible `tsc` on PATH.
+
+Settings and `ina plugin enable` only offer a managed server when discovery fails and no custom command is configured. Settings checks the active worktree. The CLI starts in the current directory and looks up to the Git worktree root. Discovery does not launch the server.
+
+On Apple silicon Macs, the TypeScript installation includes both the adapter and the native fallback. Ina verifies the downloads and stores them in its own data directory. Project dependencies stay unchanged.
+
+In `~/.config/ina/config.json5`, set `plugins.project_programs` to `false` to skip project programs. An explicit command such as `plugins: { typescript: true, typescript_command: ["my-server", "--stdio"] }` takes precedence over discovery.
 
 ## Adding a plugin
 

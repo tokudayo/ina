@@ -220,6 +220,7 @@ pub struct App {
     on: BTreeSet<String>,
     /// What the ones that are on add.
     pub registry: Registry,
+    suggestions: Registry,
     /// What they could install and haven't, by plugin.
     pub missing: BTreeMap<&'static str, Missing>,
     pub shell: ShellCommand,
@@ -308,7 +309,7 @@ impl App {
             discard: None, switching: None, update: None, checking_update: false,
             sparkle: None,
             dirty: None, dirty_paths: Vec::new(), dirty_config: false, loads: LoadQueue::default(), next: 1, clock: 0.0, screen: Vec::new(), generation: 0,
-            available, on: BTreeSet::new(), registry: Registry::default(), missing: BTreeMap::new(), shell: ShellCommand::default(), checked: 0, file, keys, settings: None, palette: None, find: None, search: Search::default(), history: History::default(), asked: None, pointer: None, careted: None, take_caret: false, code_focused: false,
+            available, on: BTreeSet::new(), registry: Registry::default(), suggestions: Registry::default(), missing: BTreeMap::new(), shell: ShellCommand::default(), checked: 0, file, keys, settings: None, palette: None, find: None, search: Search::default(), history: History::default(), asked: None, pointer: None, careted: None, take_caret: false, code_focused: false,
             detached_diff: rune_kit::diff::DiffState::new(Vec::new()),
             detached_edit: rune::TextEdit::new(""),
             editor_tab: EditorTab::File, tab_shown: (0, EditorTab::File, 0, 0), zoom: 0.0, split: false, welcome_height: 0.0, blame: false, blaming: None, blame_due: None, opening: Vec::new(), follow: false, lift: None,
@@ -321,10 +322,10 @@ impl App {
         self.waker = Some(waker.clone());
         // The plugins there are may have changed since `new`.
         self.file = plugins::settings(&self.available);
+        self.suggestions = Registry::load(self.available.iter().map(|p| &**p));
         self.cfg = self.file.schema.config(&self.file.values);
         self.on = plugins::enabled(&self.cfg);
         self.registry = plugins::load(&self.available, &self.on);
-        self.check_tools();
         let send = self.send.clone();
         self.watcher = Some(crate::watch::Watch::start(move |heard| {
             let m = match heard {
@@ -384,29 +385,37 @@ impl App {
         }
     }
 
-    fn tools(&self, plugin: Option<&str>) -> Vec<(&'static str, Arc<dyn Tool>)> {
-        self.registry.all::<dyn Tool>().filter(|t| plugin.is_none_or(|p| p == t.0)).collect()
+    fn tools(&self, plugin: Option<&str>) -> Vec<plugins::ToolCheck> {
+        let w = self.ws();
+        let root = w.map(|w| w.root().clone()).unwrap_or_default();
+        self.registry.all::<dyn Tool>().filter(|t| plugin.is_none_or(|p| p == t.0)).map(|(name, tool)| {
+            // A worktree keeps the server selected by its first matching file.
+            let server = tool.server().and_then(|k| w?.servers.iter().find(|s| s.kind.name() == k.name()));
+            let file = server.map(|s| &s.file).or_else(|| w?.current().map(|d| &d.path))
+                .filter(|p| p.starts_with(&root)).cloned().unwrap_or_else(|| root.join(".ina-probe"));
+            let project = Project { root: root.clone(), file, trusted: w.is_some() && self.cfg.project_programs, home: plugins::home(name) };
+            plugins::ToolCheck::new(name, tool, project, &self.cfg)
+        }).collect()
     }
 
-    /// Finds, off the UI thread, what the plugins that are on could install and haven't.
-    fn check_tools(&mut self) {
+    /// Find missing tools off the UI thread, discarding answers for older worktrees or settings.
+    pub fn check_tools(&mut self) {
         let tools = self.tools(None);
-        self.missing.retain(|p, m| m.installing && tools.iter().any(|t| t.0 == *p));
+        self.missing.retain(|p, m| m.installing && tools.iter().any(|t| t.plugin == *p));
         self.checked += 1;
         let check = self.checked;
         if !tools.is_empty() {
-            self.task(move || Msg::Missing(check, tools.iter().filter(|(p, t)| !t.installed(&plugins::home(p))).map(|(p, t)| (*p, t.describe())).collect()));
+            self.task(move || Msg::Missing(check, tools.iter().filter(|t| t.needed()).map(|t| (t.plugin, t.tool.describe())).collect()));
         }
     }
 
-    /// Installs what `plugin` lacks, as asked for in the settings.
+    /// Installs what `plugin` still lacks, as asked for in the settings.
     pub fn install(&mut self, plugin: &'static str) {
         let Some(m) = self.missing.get_mut(plugin).filter(|m| !m.installing) else { return };
         (m.installing, m.error) = (true, None);
         let tools = self.tools(Some(plugin));
         self.task(move || {
-            let home = plugins::home(plugin);
-            let result = tools.iter().filter(|t| !t.1.installed(&home)).try_for_each(|t| t.1.install(&home));
+            let result = tools.iter().filter(|t| t.needed()).try_for_each(|t| t.install());
             Msg::Installed { plugin, result }
         });
     }
@@ -646,6 +655,9 @@ impl App {
             self.new_terminal();
         }
         self.start_lsp();
+        if self.editor_tab == EditorTab::Settings {
+            self.check_tools();
+        }
         self.save();
         for p in std::mem::take(&mut self.opening) {
             self.open_file(&p);
@@ -1294,6 +1306,14 @@ impl App {
         });
     }
 
+    /// Only suggest plugins whose switch the user hasn't set yet.
+    pub fn suggested_plugin(&self, path: &Path) -> Option<&'static str> {
+        let (name, _) = self.suggestions.all::<dyn LanguageServer>().find(|(name, server)| {
+            server.language(path).is_some() && !self.file.values.contains_key(&format!("plugins.{name}"))
+        })?;
+        self.available.iter().find(|p| p.name() == name).map(|p| p.title())
+    }
+
     /// Starts what the open file needs and the worktree doesn't have.
     fn start_lsp(&mut self) {
         let Some(path) = self.ws().and_then(Workspace::current).map(|d| d.path.clone()) else { return };
@@ -1308,11 +1328,11 @@ impl App {
             let project = Project { root: root.clone(), file: path.clone(), trusted: self.cfg.project_programs, home: plugins::home(plugin) };
             let finder = kind.clone();
             if let Some(w) = self.ws_mut() {
-                w.servers.push(Server { kind, generation, state: ServerState::Finding });
+                w.servers.push(Server { kind, file: path.clone(), generation, state: ServerState::Finding });
             }
             self.task(move || {
                 let launch = match command.split_first() {
-                    Some((p, args)) => Ok(Launch { program: p.into(), args: args.to_vec(), label: finder.name().to_owned() }),
+                    Some((p, args)) => Ok(Launch { initialization_options: None, program: p.into(), args: args.to_vec(), label: finder.name().to_owned() }),
                     // A plugin's bug is its own: the file still shows.
                     None => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| finder.find(&project)))
                         .unwrap_or_else(|_| Err(format!("the {plugin} plugin failed"))),
@@ -1700,7 +1720,7 @@ impl App {
             Msg::Installed { plugin, result } => match result {
                 Ok(()) => {
                     self.missing.remove(plugin);
-                    self.checked += 1;
+                    self.check_tools();
                     // What was missing is there now.
                     for w in &mut self.spaces {
                         w.servers.retain(|s| !matches!(s.state, ServerState::Failed(_)));
@@ -2060,11 +2080,11 @@ impl App {
         if was.plugins != self.cfg.plugins || was.project_programs != self.cfg.project_programs {
             self.on = plugins::enabled(&self.cfg);
             self.registry = plugins::load(&self.available, &self.on);
-            self.check_tools();
             for w in &mut self.spaces {
                 w.servers.clear();
                 w.docs.iter_mut().for_each(|d| d.diagnostics.clear());
             }
+            self.check_tools();
         }
         if was.changes_tree != self.cfg.changes_tree {
             self.spaces.iter_mut().for_each(|w| w.show_changes(self.cfg.changes_tree));

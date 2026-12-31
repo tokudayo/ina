@@ -7,4 +7,5 @@ description = "What a plugin implements, and what Ina asks of one"
 
 [dependencies]
 libc = "0.2"
+serde_json = "1"
 sha2 = "0.10"

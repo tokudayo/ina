@@ -1373,8 +1373,16 @@ fn status(a: &App, th: &Theme) -> El {
                 ServerState::Running { client, label } if client.state == lsp::State::Ready => say(label.clone(), th.status_fg),
                 ServerState::Running { label, .. } => say(format!("{label} starting"), th.status_fg),
                 ServerState::Finding => say(s.kind.name().to_owned(), th.status_fg),
-                ServerState::Failed(e) => text(e.clone()).font(f).color(th.warning).truncate(),
+                ServerState::Failed(e) => row().key(format!("server-settings:{}", s.kind.name())).role("button").help("Open plugin settings")
+                    .cursor(Cursor::Pointer).on_press(App::open_plugins)
+                    .child(text(e.clone()).font(f).color(th.warning).truncate()),
             });
+        }
+        if !served && let Some(title) = a.suggested_plugin(&d.path) {
+            bar = bar.child(row().key("setup-language").role("button").help("Open plugin settings")
+                .px(ui::S).h(22.0).center().radius(ui::ROUND).hover_fill(th.hover).cursor(Cursor::Pointer)
+                .on_press(App::open_plugins).child(say(format!("Set up {title}…"), th.status_fg)));
+            served = true;
         }
         if let Some(c) = d.content.as_ref().filter(|c| c.note.is_none()) {
             bar = bar.child(say(format!("{} lines", c.lines.len()), th.status_fg));
